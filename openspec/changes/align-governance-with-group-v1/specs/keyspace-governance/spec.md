@@ -1,0 +1,401 @@
+## MODIFIED Requirements
+
+### Requirement: Stable collective XID
+<!-- base: 7164e54db5561b37fb9101b7a0ee6e54a573d039 openspec/specs/keyspace-governance/spec.md -->
+
+A governance-capable guild SHALL have a dedicated XID, distinct from member XIDs
+and from the genesis identifier of any keyspace. Membership changes, key rotation
+and governance handoff SHALL preserve the guild XID, and SHALL preserve the
+keyspace ID of a keyspace bound to it.
+
+Under identikey-protocol `identikey-group-v1` the governed actor is a group, and
+the guild XID is the group XID. It SHALL be SHA-256 of the label
+`identikey/group/xid/v1`, one zero byte, and the entry bytes of the group's
+founding entry (standard §3). It SHALL NOT be derived from a key, and no
+inception key SHALL exist for it. A verifier SHALL authenticate a founding entry
+by recomputing that hash. A different founding entry SHALL be a different group,
+whoever signed it. The founding entry's log content hash SHALL NOT be used as a
+public identifier or as a keyspace ID. Roster, role, rule, member-key, exit-key,
+and witness changes SHALL NOT move the XID.
+
+The XID is stable while governance continues, and no longer. A group that is
+frozen, or whose `policy` rule can no longer be met, cannot be governed again
+under that XID (standard §9.3, §8.7). A successor group SHALL be a different
+XID. This contract SHALL NOT assert that the successor is the same collective.
+
+A group is not a keyspace, and group membership SHALL NOT be keyspace
+membership. `identikey-group-v1` binds no keyspace. Until a profile defines a
+binding, verifiers SHALL NOT treat any keyspace as bound to or controlled by a
+group, and SHALL NOT infer a binding from a matching roster or key. When a
+profile defines one, the binding SHALL be verifiable, its activation SHALL
+require authorization of both the keyspace and the identity, and its
+construction SHALL avoid circular hash dependencies. How an existing keyspace
+comes under a group, including the version cut for a keyspace v1 log, is open
+and is not defined here.
+
+#### Scenario: Existing guild gains agency
+- GIVEN a profile that defines a keyspace binding, an existing keyspace, and a dedicated collective XID
+- WHEN their currently authorized controllers approve and complete the binding
+- THEN relying parties can verify which collective identity represents the keyspace.
+
+#### Scenario: Owner and key replacement
+- GIVEN a guild undergoing an authorized governance and key transition
+- WHEN the transition completes
+- THEN its XID, and the keyspace ID of any keyspace bound to it, remain unchanged while current authority changes.
+
+#### Scenario: Founder signs a second founding
+- GIVEN a group XID and a founder who signs a second founding entry with a different roster or witness
+- WHEN the second entry is presented for that XID
+- THEN it does not hash to that XID, and verifiers treat it as a different group.
+
+#### Scenario: Group v1 binds no keyspace
+- GIVEN a group under `identikey-group-v1` and a keyspace whose roster lists the same members
+- WHEN a relying party is asked whether the group controls that keyspace
+- THEN the answer is no, and the keyspace stays under its own rules.
+
+#### Scenario: Frozen group is replaced
+- GIVEN a group that is frozen by two settlement records at one sequence
+- WHEN its members found a new group
+- THEN the new group has a different XID, and nothing in this contract carries the old XID's standing to the new one.
+
+### Requirement: Collective control evidence
+<!-- base: 7164e54db5561b37fb9101b7a0ee6e54a573d039 openspec/specs/keyspace-governance/spec.md -->
+
+Wallets, resolvers, and relying parties SHALL accept guild identity control only
+on the evidence the governance profile defines, and only when every part of
+that evidence agrees. Where a profile defines an identity document, a binding
+proof, and an authorizing keyspace checkpoint, all three SHALL agree. A verifier
+that does not implement the governance profile SHALL refuse control operations
+on a collective XID, bound or not. A verifier whose checkpoint is older than the
+document's governance epoch SHALL refuse them.
+
+`identikey-group-v1` has no identity document, no binding proof, and no keyspace
+checkpoint. Under it, control is the acceptance of an entry, a state, or a grant
+as the group's, and the evidence SHALL be the group XID, the log from its
+founding entry, and a head (standard §14, §10). A verifier SHALL accept a state
+as the group's only when the founding entry hashes to the XID and every later
+entry, replayed from the founding entry with no gap, is valid, approved under
+the policy before it, and settled. A verifier SHALL treat that state as current
+for a new action only with a head over the last entry of the longest valid chain
+it holds, signed by the witness named in the state at that entry, that meets the
+action's freshness rule. A verifier SHALL keep the highest head it has accepted
+for an XID and SHALL refuse a log that does not extend it. It SHALL keep a
+verified conflict and an established unreadable entry as durably as that head,
+and under either it SHALL authorize nothing new for the group. A receipt or a
+head alone SHALL NOT be control evidence: the witness and the exit key SHALL NOT
+be able to author an entry, change the roster or the rules, or make an entry
+effective that lacks its approvals.
+
+That evidence shows the state is current only as far as the witness is honest.
+The witness, including one the group has since replaced, can sign a fresh head
+over an earlier entry. A verifier on first contact, or restored from an older
+record, that is shown only that prefix accepts it, and this contract SHALL NOT
+claim that such a verifier can detect a later revocation, policy change, or
+witness replacement. Fetching from more than one source reduces the exposure and
+does not remove it. The anchor that would remove it is reserved in the standard
+(`mech.anchor` is `none`, §9.5) and is open: no store, trust rule, or bytes are
+defined.
+
+One guild XID SHALL bind to at most one controlling keyspace. Sign, Auth, Elect,
+Transfer, and Update of the guild document SHALL follow the effective policy at
+that checkpoint. `identikey-group-v1` defines no group signing key and no group
+identity document, so under it none of those five powers is available to
+anyone. A signature by a member, a grant holder, the witness, or the exit key
+SHALL NOT be accepted as the group's Sign or Auth. An XID document SHALL NOT be
+accepted as evidence of control of a group XID. Whether an XID document can be
+projected for an XID that has no inception key is open (spike H2 has not run).
+Membership and wrap decryption SHALL NOT grant those powers. Member XIDs SHALL
+stay unchanged by guild operations.
+
+#### Scenario: Retained founder key
+
+- GIVEN a completed handoff that does not grant the founder identity control
+- WHEN the founder key signs an Elect, Transfer, Update, Sign, or Auth on the guild
+- THEN current-state verification rejects it and historical signatures stay historical
+
+#### Scenario: Stale document
+
+- GIVEN a document that was valid under an older checkpoint
+- WHEN a verifier whose checkpoint is older than the document's governance epoch is asked to apply it
+- THEN the verifier refuses the control operation
+
+#### Scenario: Double binding
+
+- GIVEN a guild XID already bound to one keyspace
+- WHEN a second keyspace presents a binding for that same XID
+- THEN verifiers reject the second binding and do not replace the first silently
+
+#### Scenario: Dropped founder under the group profile
+
+- GIVEN a group whose founding member was dropped by a settled roster entry
+- WHEN that member's key signs a later entry, or its signature is presented as the group's
+- THEN the entry is rejected as presented, the signature is not the group's, and entries that member approved before stay effective
+
+#### Scenario: Log behind a stored head
+
+- GIVEN a verifier that has accepted a head at sequence 9 for a group
+- WHEN it is given a log that ends at sequence 7 with a fresh head by the witness named there
+- THEN it refuses the log
+
+#### Scenario: First contact with a withheld suffix
+
+- GIVEN a verifier with no stored record for a group, and a witness that signs a fresh head over an entry that precedes a settled revocation
+- WHEN the verifier is shown only that prefix and that head
+- THEN it accepts the earlier state, and this contract does not claim it could know otherwise
+
+#### Scenario: Established entry the verifier cannot read
+
+- GIVEN an entry that names a mechanism the verifier does not implement, approved under the prior `policy` rule and settled by the witness in office
+- WHEN the verifier meets it
+- THEN it stops at the predecessor, authorizes nothing new for that group, and keeps reporting that whatever log it is given later
+
+#### Scenario: Receipt without approvals
+
+- GIVEN an entry that lacks the approvals its rule needs and carries a valid witness receipt
+- WHEN it is presented as the group's
+- THEN it is rejected, and the receipt is not a settlement record
+
+#### Scenario: Member signature is not the group's
+
+- GIVEN a current owner of a group under `identikey-group-v1`
+- WHEN that owner signs a message with its approval key and presents it as the group's signature or authentication
+- THEN verifiers refuse it
+
+### Requirement: Handoff phases are independently abortable
+<!-- base: 7164e54db5561b37fb9101b7a0ee6e54a573d039 openspec/specs/keyspace-governance/spec.md -->
+
+A handoff SHALL proceed only through prepare, authorize, effect, and activate.
+Only the activation checkpoint SHALL make the incoming policy effective. Missing
+effect evidence SHALL leave the last activated policy in force. Resume SHALL only
+complete the same prepare. Abort SHALL be allowed only before activation, SHALL
+NOT undeclare a disclosed key, and SHALL NOT restore founder authority. If the
+remaining control set is unsafe after a disclosed key, that power SHALL become
+unavailable. Owner replacement and settlement-backend replacement SHALL use this
+same machine. No phase SHALL assume one transaction across identity, keys, and settlement.
+
+A profile that has no shared secret and no control key to put into effect MAY
+run this machine in a restricted form. `identikey-group-v1` is that profile
+(standard §16). Under it each `group.roster` or `group.policy` entry is one
+handoff: prepare is the unsigned entry, authorize is its signatures, effect is
+empty, and activate is its settlement record. An approved entry with no
+settlement record SHALL be pending and SHALL leave the predecessor state in
+force. A further signature SHALL count only on the same entry, and an entry
+that names a different successor SHALL be a different entry. A change that
+takes several entries is several handoffs. Each settled entry is effective by
+itself, and exclusive control SHALL NOT be reported as transferred until the
+entry that removes the outgoing holders has settled.
+
+In the restricted form, authorize carries this incoming evidence and no more:
+every key an entry adds signs that entry, and a member who gains a role in a
+roster entry signs it (standard §8.5). A policy entry that changes what a role
+may do, or that names a new witness or exit key, carries no evidence that those
+holders or keys can act.
+
+The restricted form has no abort entry, and an approval SHALL NOT be treated as
+withdrawn. An entry is abandoned before activation by letting it expire, and a
+receipt dated after the entry's expiry SHALL NOT be a settlement record. That
+protection holds only while the witness is honest about time. This contract
+SHALL NOT state that an approved, unsettled entry is dead once its expiry has
+passed: a witness that backdates a receipt can settle it while its sequence is
+open, and can freeze the group once another entry has settled there (standard
+§9.1, §9.4). Abandoning an entry SHALL NOT restore founder authority, which the
+group profile does not have.
+
+The full machine SHALL apply to any profile that releases a secret or holds a
+control key. Secret release under a governed group is open and is not defined
+here.
+
+#### Scenario: Rotation disclosed, settlement missing
+
+- GIVEN a handoff whose key-rotation effect has already disclosed a secret
+- WHEN settlement evidence is missing
+- THEN the handoff stays pending under the last activated policy, the disclosed key stays retired, and abort does not claim the secret was unexposed
+
+#### Scenario: Resume changes the successor
+
+- GIVEN an authorized prepare for one successor
+- WHEN a resume names a different successor
+- THEN verification rejects the resume
+
+#### Scenario: Abort before activation
+
+- GIVEN a prepared handoff that has not activated
+- WHEN the outgoing policy aborts it
+- THEN the predecessor policy remains the authority and no exclusive control is claimed
+
+#### Scenario: Restricted handoff is pending until settled
+
+- GIVEN a group entry that carries every signature its rule needs and has no settlement record
+- WHEN a verifier replays the log
+- THEN the state stays at the predecessor and the outgoing holders still govern
+
+#### Scenario: Abandoned entry and an honest witness
+
+- GIVEN an approved group entry whose expiry has passed, and an honest witness
+- WHEN the witness is asked to settle it
+- THEN it does not, and a receipt dated after the expiry is not a settlement record
+
+#### Scenario: Abandoned entry and a backdating witness
+
+- GIVEN an approved group entry that was never settled, whose expiry has passed in the world, and no other entry settled at its sequence
+- WHEN the witness signs a receipt for it dated before the expiry
+- THEN verifiers accept that receipt as a settlement record and the entry becomes effective
+
+#### Scenario: Late receipt on an abandoned sibling
+
+- GIVEN a settled group entry at one sequence and an approved sibling there that was never settled
+- WHEN a key admissible for the sibling signs a receipt for it dated before its expiry
+- THEN a verifier that sees both records reports a conflict and freezes at the predecessor
+
+#### Scenario: Handoff in two entries
+
+- GIVEN a handoff that adds the incoming owners in one roster entry and drops the outgoing owners in a later one
+- WHEN only the first has settled
+- THEN both sets of owners hold the role, and exclusive control is not reported as transferred
+
+#### Scenario: New witness that never answers
+
+- GIVEN a settled policy entry that names a new witness key which has signed nothing
+- WHEN that witness settles no later entry
+- THEN the group stays at its last state, and it can replace the witness only through its exit key, if one is configured and no competing entry is outstanding
+
+### Requirement: Freshness witness for new authority
+<!-- base: 7164e54db5561b37fb9101b7a0ee6e54a573d039 openspec/specs/keyspace-governance/spec.md -->
+
+A document, binding, and checkpoint that agree with each other SHALL NOT by
+themselves authorize a new Sign, Auth, identity-control operation, or secret
+release. A log and a head that agree with each other SHALL NOT either. The
+profile SHALL name an admissible freshness witness, either
+`registry-head` or `witness-set`, meeting the trust, replay, and ordering rules
+in the design. A profile that only names the witness, or that has only
+`local-quorum` signatures, SHALL NOT authorize those new actions. Previously
+held plaintext SHALL remain usable. A finalized checkpoint or an old attestation
+SHALL NOT by itself prove the head is still current. A witness-set attestation
+SHALL bind the action. A witness set SHALL persist the checkpoint it attests and
+SHALL NOT attest a second sibling of the same predecessor. Equivocation SHALL
+freeze new release. A branch the quorum has not recorded SHALL NOT be a final
+successor, and a reader with a current non-equivocating attestation of one
+recorded successor SHALL NOT be required to refuse it because a withheld
+signature exists elsewhere. An outstanding witness SHALL become void once the
+head or quorum record moves, and replaying it SHALL fail.
+
+The same rules SHALL cover any action whose effect outlasts the check that
+admitted it, including the installation of a durable binding. Such an action
+SHALL be authorized only with an action-bound witness and an ordered consume
+record. No ordered consume record is defined for a governed group. It is open,
+and until one is defined a grant and a head SHALL NOT authorize a durable
+binding.
+
+Under `identikey-group-v1` the witness is one operator, and its head binds the
+group XID, a sequence, an entry hash, a time, and a nonce (standard §10). The
+head binds no action, and no consume record exists. A head SHALL NOT be an
+admissible freshness witness for the actions above, and the group profile SHALL
+NOT authorize a group Sign, a group Auth, an identity-control operation, a
+secret release, or a durable installation. Its `release` mechanism is `none`.
+Secret release under a governed group is open.
+
+Use of a grant is delegated use under a declared bound. It is not new authority
+in the sense of this requirement, and the consume and ordering rules above do
+not apply to it. The holder of a grant acts in its own name with its own key,
+and that act SHALL NOT be treated as the group's Sign or Auth. A grant SHALL NOT
+be accepted as a wrap or as authority to release a wrapped key. A relying party
+MAY honor a grant only when all of these hold (standard §11):
+
+- the grant's digest is standing in the state at the head,
+- the presented body is canonical, hashes to that digest, and names the group,
+- the current time is inside the grant's window,
+- the head is over the last entry of the chain the relying party holds, and its
+  age by the relying party's clock is not greater than the grant's `head_age`,
+- the relying party has stored no conflict and no unsupported finding for the
+  group.
+
+A relying party that has accepted a head whose state no longer holds the grant
+SHALL refuse it.
+
+This is delegation under bounded staleness, and this contract SHALL NOT describe
+it as more. A revocation or policy change that settled after the head a relying
+party holds is not visible to that party, and the grant may be honored after it.
+The bound in real time is `head_age` plus 60 seconds. It holds only while the
+witness is honest about what is current, the witness's clock is right, and the
+relying party's clock is within 60 seconds of real time (standard §10.2). When
+any of the three fails, this contract gives no bound. A witness can hide a later
+revocation from a relying party on first contact, as "Collective control
+evidence" states.
+
+#### Scenario: Stale bundle still agrees
+
+- GIVEN a handoff that has activated and a founder key that was current before it
+- WHEN a verifier is shown the pre-handoff document, binding, and checkpoint, which still agree
+- THEN the founder cannot Sign, authenticate, control the guild document, or release a secret
+
+#### Scenario: Restart from an old snapshot
+
+- GIVEN a verifier restored from a snapshot older than the latest checkpoint
+- WHEN its freshness witness is unavailable
+- THEN it performs no new Sign, Auth, identity control, or secret release, and it may still use plaintext it already held
+
+#### Scenario: Replayed witness bundle
+
+- GIVEN a genuine pre-handoff attestation that matches the pre-handoff checkpoint
+- WHEN that whole bundle is presented after the handoff as authority for a new action
+- THEN the action is refused
+
+#### Scenario: Witness has not seen a withheld sibling
+
+- GIVEN a non-equivocating quorum that has recorded successor A and has never been shown sibling B
+- WHEN a reader with that current attestation of A is asked to release a secret for A
+- THEN the reader may release for A, and B is not final until the quorum records it
+
+#### Scenario: Handoff beats an outstanding action
+
+- GIVEN a read or attestation for an action that was never consumed
+- WHEN handoff activation is already in the head
+- THEN the first use of that action is refused even if the read is inside its maximum age
+
+#### Scenario: Consume landed first
+
+- GIVEN an action whose consume record is in the head before the handoff entry
+- WHEN the work finishes after the handoff is known
+- THEN that action stays authorized and a second consumer replaying it is refused
+
+#### Scenario: Partition before consume
+
+- GIVEN a verifier that read the head and then lost the witness
+- WHEN it cannot record a consume
+- THEN the action is unauthorized and plaintext already held stays usable
+
+#### Scenario: Group head is not a freshness witness
+
+- GIVEN a group under `identikey-group-v1`, a valid log, and a head a few seconds old
+- WHEN a party asks for a group signature, a group authentication, control of a group document, or a secret on that evidence
+- THEN the request is refused, because the head binds no action and no consume record exists
+
+#### Scenario: Grant inside its declared bound
+
+- GIVEN a live grant and a head over the last entry the relying party holds, no older than the grant's `head_age`
+- WHEN the holder acts in its own name with its own key
+- THEN the relying party may honor the grant, and the act is not the group's Sign or Auth
+
+#### Scenario: Revocation settles after the head
+
+- GIVEN a relying party that holds a head, and a revocation of the grant that settled after that head
+- WHEN the holder presents the grant inside `head_age` and the relying party has not seen the later entry
+- THEN the relying party may still honor it, and it refuses the grant once it accepts a head that includes the revocation
+
+#### Scenario: Head behind the chain
+
+- GIVEN a relying party that holds entries 0 to 9 with a revocation at 8, and a fresh head over entry 7 by the witness still in office
+- WHEN the grant revoked at 8 is presented
+- THEN nothing is authorized
+
+#### Scenario: Durable binding on a grant
+
+- GIVEN a live grant whose scope names an owner binding, and a fresh head
+- WHEN the holder asks a service to install that binding
+- THEN the service refuses, because the install needs an ordered consume record and none is defined
+
+#### Scenario: Relying party's clock is slow
+
+- GIVEN a relying party whose clock runs an hour slow
+- WHEN it is shown a head that is an hour old
+- THEN it computes the head as fresh, and this contract claims no bound in real time for that party
