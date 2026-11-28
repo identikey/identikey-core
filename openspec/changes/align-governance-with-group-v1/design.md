@@ -10,8 +10,10 @@ last changed by protocol commit `086a0e0` (2026-11-27). Its §16 maps each
 of the sixteen requirements in
 `openspec/specs/keyspace-governance/spec.md` to what the standard does,
 and names four that need a core amendment. This change amends those four
-and proposes the matching amendment to ADR-013. It changes no wire, no
-code, and no other living spec.
+and proposes the matching amendment to ADR-013. It also adds one
+requirement, "The governed actor may be a group". That addition is the
+author's proposal for decision D1. The user has not confirmed it. It
+changes no wire, no code, and no other living spec.
 
 The user's decisions behind the standard are in identikey-protocol
 `openspec/changes/archive/2026-11-27-add-governed-groups/steer.md`. The
@@ -238,24 +240,93 @@ component that relies on the standard still cannot satisfy "Approvals
 SHALL bind … keyspace" as written.
 
 This is the one place where the map misses text the standard contradicts.
-This change does not amend those requirements, because the brief is the
-four the standard names. Decision D1 below asks whether to add one
-requirement that fixes the subject. Candidate text, not in the delta:
 
-> ### Requirement: The governed actor may be a group
->
-> A governance profile SHALL state what it governs. Under
-> `identikey-group-v1` the governed actor is a group, not a keyspace.
-> Requirements of this capability that name a governance-capable keyspace
-> SHALL apply to the group's log and policy, and a requirement to bind a
-> keyspace SHALL be met vacuously while no keyspace is bound. "Version
-> cut rejects legacy administering" SHALL keep its own subject, a
-> keyspace v1 log, and SHALL NOT be read as applying to a group log.
->
-> #### Scenario: Approval on a group with no keyspace
-> - GIVEN a group under `identikey-group-v1` with no bound keyspace
-> - WHEN an approval binds the group XID, the sequence, the parent, the action, and the resulting state
-> - THEN it satisfies exact transition authorization, and no keyspace id is required
+**Proposed by the author, awaiting the user's word (D1).** The delta now
+carries one added requirement, "The governed actor may be a group", under
+`## ADDED Requirements`. It was added on the coordinator's instruction so
+that the reviewer reads the whole contract in one pass. If the user says
+no, the requirement and the replacement opening paragraph below come out,
+and the subject problem goes to a follow-up change.
+
+The draft that stood here said the unamended requirements "apply to the
+group's log and policy". That sentence was reread against each of the
+twelve. It is wrong for one, not enough for three, and it does nothing for
+one. The added requirement is written from this table.
+
+| Unamended requirement | Read with the group as subject | What the added requirement says |
+|---|---|---|
+| Explicit selectable governance | Works. The founding policy declares the mechanisms, and `release` is declared as `none`. | "Subject": genesis and bootstrap mean the founding entry. |
+| Exact transition authorization | Not enough. "Keyspace" has no referent, and a founding entry does not carry its own XID. | "Keyspace in an approval": met by the group XID while no keyspace is bound. Founding binds the XID by derivation. The policy is bound through the parent. A later bound keyspace is bound again. |
+| Full governance handoff | The subject is already the guild. The subject fix does nothing for it. See F2. | Nothing. Not resolved here. |
+| Optional predeclared recovery | Works as written. The subject is the guild. | Nothing needed. The exit key is named under "Mechanism classes". |
+| Conflict and settlement semantics | Works as written. | Nothing needed. |
+| Governed collective action and identity control | Works, with most of it not triggered: no signing or identity mechanism is declared. "Membership" is ambiguous once a group and a keyspace each have a roster. | "What a group does not have" and "Membership". |
+| Registry authority is independent of discovery | The Registry clauses are not triggered. The discovery and single-operator clauses apply. | "Discovery": the anchors are the XID and the witness key, and the deployment says the ordering authority is one operator. |
+| Version cut rejects legacy administering | Wrong. Its subject is a keyspace log and its v1 rules. Read for a group it would say a group is recognized by a keyspace genesis profile, and it would put fade, nest, and epoch rules on a group log. | "Version cut": keeps its own subject. Founding a group cuts no keyspace over. |
+| Finality gates secret release | Not enough. It names the classes `local-quorum`, `registry-head`, and `witness-set`. The standard's mechanisms are `quorum-v1` and `witness-v1`. Its release half is never triggered. | "Mechanism classes" maps the two. "What a group does not have" says not triggered is not met. |
+| Adapter evidence is one transition | Not enough. "A profile that states no maximum … SHALL be rejected at genesis." A founding policy states none. The limits are fixed by the mechanism version (§5.4). Read strictly, every v1 group would be rejected at founding. | "Limits and compatible sets": naming the mechanism counts as stating its maximum and its compatible set. |
+| Pre-activation effects are not current | Works once "the last activated document and checkpoint" has a meaning for a group. | "Subject": it means the state at the last settled entry. |
+| Migration finality is the outgoing descriptor | Works once "settlement descriptor" has a meaning. The labeled-mix clause is not triggered, because no incoming readiness evidence exists. | "Subject" defines the descriptor. "Mechanism classes" places the exit key as the exceptional recovery. |
+
+Three readings in the added requirement go past a plain change of subject.
+The reviewer should rule on each.
+
+- `witness-v1` is read as the `witness-set` class with one member, for
+  settlement only. The standard does not say this in those words. Its map
+  says "Conflict and settlement semantics" is "Implemented by
+  `witness-v1`". The reading puts `witness-v1` under more of the contract,
+  not less, and the amended "Freshness witness" requirement already
+  refuses its head as a freshness witness.
+- Naming a mechanism version counts as stating its maximum. Without this
+  reading "Adapter evidence is one transition" rejects every v1 group at
+  founding.
+- A clause that a group never triggers is "not triggered", and is not
+  "met". This keeps a vacuous requirement from being cited as permission.
+
+Where the subject fix does not work cleanly:
+
+- **Full governance handoff.** Its subject was never the keyspace, so the
+  fix does not reach it. F2 stands, and so does the exit-key point added
+  to F2 below. The added requirement is silent on both by design.
+- **Version cut rejects legacy administering.** It cannot be made true for
+  a group by reading its subject as the group. The added requirement
+  excludes it. How a keyspace comes under a group stays open.
+- **Adapter evidence is one transition** and **Finality gates secret
+  release.** Each is true for a group only with one of the readings above.
+  If the reviewer rejects a reading, that requirement needs its own
+  amendment.
+
+### Replacement for the living spec's opening paragraph
+
+Part of the same proposal, awaiting D1. Fold applies requirement blocks
+and does not touch the text above the first requirement. The folder
+replaces everything from the title down to the line before "### Requirement:
+Explicit selectable governance" with this text, and fills in `<fold date>`:
+
+```markdown
+# keyspace-governance
+
+Living truth for pluggable governance of a collective. Folded from
+`add-pluggable-keyspace-governance` (2026-09-24) and
+`align-governance-with-group-v1` (<fold date>). ADR-013 records the
+decision and its amendment. This does not change the v1 guild-keyspaces
+wire.
+
+These requirements apply to an explicitly versioned governance profile.
+The governed actor is a keyspace under a governance-capable keyspace
+protocol, or a group under identikey-protocol
+`docs/standards/identikey-group-v1.md`. "The governed actor may be a
+group" says how each requirement reads for a group. They do not alter
+the accepted v1 keyspace wire.
+
+Five things are open and are named in the requirement where each arises:
+the version cut that brings a keyspace v1 log under a group, secret
+release under a governed group, the anchor, the ordered consume record
+for a durable binding, and an XID document for a group XID.
+```
+
+The capability keeps its name, `keyspace-governance`. Renaming it is not
+proposed.
 
 **F2. "Full governance handoff" asks for incoming-control evidence, and a
 policy entry carries none.** The requirement says a replacement policy is
@@ -268,6 +339,19 @@ signs. The map says "Implemented for roster and policy". It is
 implemented with a restriction. The amended "Handoff phases" text states
 the restriction. "Full governance handoff" itself is not amended here.
 See D4.
+
+A second point for the same ruling, found while rereading the twelve. The
+requirement ends "Retained full private keys SHALL be retired through
+verifiable key rotation where exclusive control changes." The map answers
+"No group key exists, so no key is retired." The exit key is a whole
+private key held by the owners (§9.4). When the owners change, the
+standard does not require a new exit key. It says a person who has left
+and still holds it "can settle only a witness replacement that the
+`policy` rule approved". That is a narrow power, and with F6 it includes
+a freeze. Whether the exit key is a "retained full private key" in the
+sense of this requirement is for the reviewer. If it is, the standard
+does not meet the sentence, and reading the subject as the group does not
+help.
 
 **F3. No abort.** Covered under "Handoff phases" above. The standard's map
 omits that expiry does not bind a dishonest witness, though §9.1 says it.
@@ -352,11 +436,14 @@ its own.
 ## Decisions for the user
 
 **D1. The subject of the twelve requirements this change leaves alone.**
-Add the one requirement drafted under F1, reword each requirement that
-says "keyspace", or leave it for a follow-up change? Recommended: add the
-one requirement to this change before it is activated, and amend the
-spec's opening paragraph at fold to name the standard. Without it the
-living spec contradicts itself after fold.
+Add one requirement that says how they read for a group, reword each
+requirement that says "keyspace", or leave it for a follow-up change?
+Recommended: add the one requirement, and replace the spec's opening
+paragraph at fold. Without it the living spec contradicts itself after
+fold. Status: carried out as the author's proposal on 2026-11-28, on the
+coordinator's instruction. The requirement is in the delta and the
+paragraph is under F1. The user has not confirmed it. Three readings in
+it go past a change of subject and are listed under F1.
 
 **D2. Grant use after a handoff.** Core's contract will say a grant can be
 honored after the revocation or policy change that ends it, for up to

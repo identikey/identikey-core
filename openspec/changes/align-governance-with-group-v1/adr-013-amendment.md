@@ -102,6 +102,20 @@ and "Freshness witness for new authority" in
 `openspec/specs/keyspace-governance/spec.md`.
 ```
 
+## One sentence that depends on decision D1
+
+The delta also adds a requirement, "The governed actor may be a group", as
+the author's proposal. The user has not confirmed it. If the user confirms
+D1, this sentence is appended to the last paragraph of the block above:
+
+```markdown
+One requirement is added with them, "The governed actor may be a group",
+which says how the rest of that contract reads when the governed actor is a
+group and not a keyspace.
+```
+
+If the user declines D1, the block is applied without it.
+
 ## Not part of this amendment
 
 - ADR-013's Status paragraph cites `openspec/changes/add-pluggable-keyspace-governance/design.md`

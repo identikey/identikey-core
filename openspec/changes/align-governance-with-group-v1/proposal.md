@@ -33,8 +33,9 @@ breaching its own contract.
 
 ## What
 
-- Capability `keyspace-governance`. Four requirements are modified and
-  none is added or removed.
+- Capability `keyspace-governance`. Four requirements are modified. One
+  is added as the author's proposal, awaiting the user's word (decision
+  D1 in `design.md`). None is removed.
 - "Stable collective XID". Under the group profile the XID is the hash of
   the founding entry and no inception key exists. Group v1 binds no
   keyspace. The binding rules stay for a later profile. The XID does not
@@ -53,6 +54,20 @@ breaching its own contract.
   Durable actions join it. A group head is not an admissible freshness
   witness. Use of a grant is delegated use under a declared bound, outside
   that rule, with the bound and its three assumptions stated.
+- **Proposed by the author, not yet confirmed by the user (D1).** A new
+  requirement, "The governed actor may be a group". It is added because
+  the living spec governs "a governance-capable keyspace" and the standard
+  governs a group that is not a keyspace. The standard's map does not name
+  this. Without it, twelve requirements that this change leaves alone
+  cannot be met by a group as written: "Exact transition authorization"
+  asks an approval to bind a keyspace that does not exist, and "Adapter
+  evidence is one transition" would reject every v1 group at founding for
+  stating no maximum. Rewording each of the twelve was the alternative.
+  One requirement that says how they read for a group is smaller and
+  erases nothing. It also says "Version cut rejects legacy administering"
+  keeps its own subject, and that a clause a group never triggers is not
+  thereby met. The replacement for the spec's opening paragraph is in
+  `design.md` for the folder to apply. If the user says no, both come out.
 - Five things the standard leaves open are named as open in the amended
   text: the version cut for a keyspace v1 log, secret release under a
   governed group, the anchor, the ordered consume record for a durable
@@ -62,16 +77,18 @@ breaching its own contract.
   It adds a pointer to decision 1 and one dated block. It removes nothing.
 - `design.md` records, for each amended requirement, what the old text
   committed to and what the new text commits to. It also records a check
-  of the standard's reading of all sixteen core requirements, and six
-  decisions for the user.
+  of the standard's reading of all sixteen core requirements, a reading
+  of the twelve unamended requirements with a group as their subject, and
+  six decisions for the user.
 
 ## Impact
 
 - Capabilities: MODIFIED `keyspace-governance` ("Stable collective XID",
   "Collective control evidence", "Handoff phases are independently
-  abortable", "Freshness witness for new authority"). No requirement is
-  ADDED or REMOVED. `design.md` decision D1 asks whether one should be
-  added before activation.
+  abortable", "Freshness witness for new authority"). ADDED "The governed
+  actor may be a group", as the author's proposal for decision D1, which
+  the user has not confirmed. Nothing is REMOVED. The spec's opening
+  paragraph is replaced at fold, under the same decision.
 - ADRs: will amend `docs/ARCHITECTURE.md` ADR-013, by addition. The
   decision in its item 1 stands. The construction behind it changes.
 - No wire, code, route, schema, or dependency changes. `guild-keyspaces`
@@ -86,9 +103,14 @@ No new UI because this change edits contract text only, and its outcome reaches 
 
 ## Out of scope
 
-- Rewording the twelve requirements this change does not amend, where
-  they say "keyspace" and the standard's actor is a group. Raised as
-  decision D1 in `design.md`. Not tracked by a bead yet.
+- Rewording each of the twelve requirements this change does not amend.
+  The added requirement says how they read for a group instead. If the
+  user declines it (D1), the subject problem goes to a follow-up change,
+  which no bead tracks yet.
+- Amending "Full governance handoff". The added requirement does not
+  reach it. Findings F2 and decision D4 in `design.md` leave it to the
+  reviewer.
+- Renaming the capability `keyspace-governance`.
 - A group verifier in core, a registrar, HTTP routes, the `ikey group`
   CLI, and the approval ceremony. Listed as out of scope in the protocol
   change `add-governed-groups`, `tasks.md`.

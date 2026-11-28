@@ -399,3 +399,113 @@ evidence" states.
 - GIVEN a relying party whose clock runs an hour slow
 - WHEN it is shown a head that is an hour old
 - THEN it computes the head as fresh, and this contract claims no bound in real time for that party
+
+## ADDED Requirements
+
+### Requirement: The governed actor may be a group
+
+A governance profile SHALL state what it governs. Under `identikey-group-v1`
+the governed actor is a group, not a keyspace. For a group, the requirements of
+this capability SHALL be read as this requirement says. For a profile that
+governs a keyspace, holds a secret, or holds a control key, they SHALL be read
+as written, and nothing here loosens them.
+
+- **Subject.** Where a requirement names a governance-capable keyspace or a
+  guild as the thing governed, it SHALL apply to the group: its founding entry,
+  its log, and its policy. "Genesis" and "bootstrap" SHALL mean the founding
+  entry. "Checkpoint", and "the last activated document and checkpoint", SHALL
+  mean the state at the last settled entry. "Settlement descriptor" SHALL mean
+  the policy's `settle` mechanism with its witness key and its exit key.
+- **Keyspace in an approval.** "Exact transition authorization" requires an
+  approval to bind the keyspace. While no keyspace is bound, that term SHALL be
+  met by binding the group XID, and no keyspace ID SHALL be required. A founding
+  entry binds the XID by derivation, because the XID is the hash of the entry
+  the founders sign. The effective policy is bound through the parent entry,
+  whose state digest commits it, and a founding entry carries its own policy.
+  When a profile binds a keyspace, an approval
+  for a transition that affects that keyspace SHALL bind its keyspace ID as
+  well.
+- **Mechanism classes.** `quorum-v1` SHALL be read as approval of the
+  `local-quorum` class. `witness-v1` SHALL be read as settlement of the
+  `witness-set` class with one member, whose stated fault assumption is that
+  this one operator is honest about order, time, and what is current. That
+  reading is for settlement only. "Freshness witness for new authority" says
+  what a `witness-v1` head is not. The exit key SHALL be read as the exceptional
+  recovery that "Migration finality is the outgoing descriptor" allows, and it
+  is admissible only where the standard says (§9.4).
+- **Limits and compatible sets.** Where a mechanism version fixes its evidence
+  limits and the combinations it accepts, a founding policy that names that
+  mechanism SHALL count as stating the maximum and the compatible set that
+  "Adapter evidence is one transition" requires. A founding policy that names
+  any other value SHALL be rejected with its group.
+- **Discovery.** A group selects no Registry. Its trust anchors are its XID and
+  the witness key its policy names. Where a log, a receipt, or a head is served
+  SHALL NOT replace them. A deployment SHALL state that the ordering authority
+  of `witness-v1` is a single operator.
+- **What a group does not have.** A clause about a Registry, a shared secret,
+  secret release, a group signing key, an identity document, or a bound
+  keyspace is not triggered by a group under `identikey-group-v1`. It SHALL NOT
+  be read as met, and it SHALL NOT make that thing available. No party SHALL
+  release a secret or sign as the group on group evidence.
+- **Version cut.** "Version cut rejects legacy administering" SHALL keep its own
+  subject, a keyspace log, and SHALL NOT be read as applying to a group log.
+  Founding or changing a group SHALL NOT cut any keyspace over. A v1 keyspace
+  SHALL stay under its v1 admin, fade, nest, and epoch rules, whoever its
+  members are, until the migration that requirement describes.
+- **Membership.** "Membership" SHALL mean a place on the governed actor's
+  roster. A seat on a group's roster SHALL NOT confer keyspace membership,
+  agency, or an approval under a rule whose role the member does not hold.
+
+#### Scenario: Approval on a group with no keyspace
+
+- GIVEN a group under `identikey-group-v1` with no bound keyspace
+- WHEN an approval binds the entry kind, the group XID, the sequence, the parent, the action, and the resulting state
+- THEN it satisfies exact transition authorization, and no keyspace ID is required
+
+#### Scenario: Secret release is never triggered
+
+- GIVEN a group under `identikey-group-v1` with a settled entry and a fresh head
+- WHEN a party argues that settlement exists, so "Finality gates secret release" is met, and asks for a secret
+- THEN the request is refused, because the group's `release` mechanism is `none` and that requirement is not triggered, not met
+
+#### Scenario: Version cut keeps its subject
+
+- GIVEN a v1 keyspace whose admins are also the owners of a group
+- WHEN the group is founded, or later settles an entry that drops one of them
+- THEN the keyspace's v1 admin set is unchanged, its admins' v1 administering operations stay valid, and no verifier treats the keyspace as cut over
+
+#### Scenario: Limits come from the mechanism
+
+- GIVEN a founding policy that names `quorum-v1` and `witness-v1` and states no maximum of its own
+- WHEN a verifier checks the founding entry and later an entry with 65 signatures by old keys
+- THEN the founding entry is not rejected for a missing maximum, and the later entry is rejected and not truncated to 64
+
+#### Scenario: Unknown mechanism at founding
+
+- GIVEN a founding policy that names a `settle` value the verifier does not know
+- WHEN the verifier checks the founding entry
+- THEN it rejects the group and does not fall back to a single admin
+
+#### Scenario: One witness settles as a set of one
+
+- GIVEN two approved sibling entries and one receipt by the witness in office
+- WHEN replicas see the two entries in opposite orders
+- THEN both treat the entry with the receipt as effective and reject the other, and a second receipt for the other sibling would freeze the group at the predecessor
+
+#### Scenario: Where a head is served is not authority
+
+- GIVEN a group whose policy names one witness key
+- WHEN a mirror serves the group's log with a head signed by another key
+- THEN the head is refused, and the mirror's name or address counts for nothing
+
+#### Scenario: Group seat is not keyspace membership
+
+- GIVEN a member on a group's roster who is not on a keyspace's roster
+- WHEN that member, or the holder of a grant from the group, asks a keyspace replica for a wrapped key
+- THEN the replica refuses
+
+#### Scenario: A keyspace profile is not loosened
+
+- GIVEN a profile that governs a keyspace
+- WHEN an approval omits the keyspace ID
+- THEN verification rejects it as before, and this requirement gives it no excuse
