@@ -155,8 +155,13 @@ handoff SHALL say which of them have moved.
   keep such an entry alive: when enough of the members whose keys approved it
   have since been dropped or re-keyed, it is retired evidence for want of live
   approvals. The key's signatures on the entries of the verifier's own chain
-  still count. The second check reads that one state and nothing between, so a
+  still count. For the receipt key, the approvals, the proposer and the
+  consents, the second check reads that one state and nothing between, so a
   key that the chain later names again is in office in a state that names it.
+  For the keys a rival adds it also reads the set of keys the chain has named
+  in any state up to that one, which the verifier builds for each bundle as it
+  walks the chain and does not store, and which holds keys only and not when or
+  for whom each was named.
 
   A verifier that has not verified the replacement cannot know of it. That is
   every verifier on first contact and every verifier that is behind, and a
