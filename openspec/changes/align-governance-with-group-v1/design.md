@@ -9,16 +9,18 @@ The source is identikey-protocol `docs/standards/identikey-group-v1.md`.
 This change was first written against protocol commit `086a0e0`
 (2026-11-27). The standard was then amended on 2026-11-28 at `f2e361f`,
 and again at `b3f8892`, `12dbfef`, `eaff0e7`, `657c5ae`, and `1dec1d3`.
-Section numbers and quotations below are of the standard as it stands at
-`1dec1d3`, the revision this change adopts. Its §16 maps each
-of the sixteen requirements in
+It was amended once more on 2026-11-29 at `9a82bc3`, for key retirement
+(§9.2) and the roles limit (§5.4). Section numbers and quotations below
+are of the standard as it stands at `9a82bc3`, the revision this change
+adopts, except where a passage says it records an earlier revision. Its
+§16 maps each of the sixteen requirements in
 `openspec/specs/keyspace-governance/spec.md` to what the standard does,
 and names four that need a core amendment. This change amends those four
 and proposes the matching amendment to ADR-013. It also adds one
 requirement, "The governed actor may be a group", and amends a fifth,
-"Full governance handoff". Both are the author's proposals, for decisions
-D1 and D4. The user has confirmed neither. It changes no wire, no code,
-and no other living spec.
+"Full governance handoff". Both began as the author's proposals, for
+decisions D1 and D4. `steer.md` records where each stands. It changes no
+wire, no code, and no other living spec.
 
 The architecture review of 2026-11-28 (`reviews/2026-11-28-advise.md`,
 reader `astra-arch-review`) sent this change back with two required
@@ -31,7 +33,35 @@ out too. The third review (`reviews/2026-11-28-advise-3.md`, same reader)
 resolved H1 and sent back two items, both from the standard gaining §14.1
 "Order for a bundle" after this text was written. M1: findings come
 before rollback. M2: a conflict is two settled entries in one bundle,
-verified in one call. Both are carried out, and a fresh advise is owed.
+verified in one call. Both were carried out, and the fourth review
+(`reviews/2026-11-28-advise-4.md`, same reader) accepted the change at
+core `fd6c750`, against the standard at `1dec1d3`.
+
+**Revised 2026-11-29, for key retirement.** That accept does not cover
+the text as it now stands. The user did not accept that a replaced key
+keeps its power over the sequences where it was valid, and decided on
+2026-11-29 that the standard gets a key-retirement rule ("yeah write the
+retirement rule", identikey-protocol
+`openspec/changes/add-group-verifier/steer.md`, ruling R1 in that
+change's `design.md`). The standard has it at `9a82bc3`. Three things
+changed in this change's text because of it:
+
+- A replaced member key, witness key, or exit key is retired for each
+  verifier once that verifier has verified the entry that replaces it.
+  A verifier on first contact, or behind the replacement, is still
+  exposed. "Full governance handoff" says so, where it said that no
+  rotation erases historical receipt authority.
+- M1 is reversed for new findings. A bundle shows a conflict or an
+  unsupported finding only when its chain has the verifier's stored tip.
+  A finding already stored still governs first. "Collective control
+  evidence" states the new order.
+- M2 stands and gains two conditions. A conflict is still two settled
+  entries with one parent in one bundle, verified in one call. The
+  bundle's chain must also have the stored tip, and a rival that is
+  retired evidence does not count.
+
+The record of G1, G2, H1, M1, and M2 above is left as it was written.
+F6 below has the detail. A fresh advise is owed on the revised text.
 
 The user's decisions behind the standard are in identikey-protocol
 `openspec/changes/archive/2026-11-27-add-governed-groups/steer.md`. The
@@ -94,8 +124,10 @@ Limits the new text states:
 
 ## Full governance handoff
 
-Amended on the reviewer's recommendation (G1). It is the author's
-proposal for decision D4, and the user has not confirmed it.
+Amended on the reviewer's recommendation (G1), as the author's proposal
+for decision D4. Revised on 2026-11-29 for the standard's key-retirement
+rule, which the user decided. The user has not separately read the
+revised text (`steer.md`).
 
 Before. A replacement policy is authorized by the outgoing policy "with
 required incoming-control evidence". After activation, outgoing founder
@@ -108,8 +140,9 @@ narrowed in three ways.
 
 - **The promise.** A group handoff is not reported as an exclusive
   transfer of all governance powers. Removing the outgoing roster holders
-  is reported as a transfer of present roster authorization and no more.
-  No profile that gives exclusive control is defined.
+  is reported as a transfer of present roster authorization, with the
+  removed keys retired for each verifier that has verified the removal,
+  and no more. No profile that gives exclusive control is defined.
 - **Incoming evidence.** It is what the phase requirement lists: added
   keys sign, and a member who gains a role in a roster entry signs (§8.5).
   A key proved possession when it was added, which is not proof that its
@@ -122,45 +155,74 @@ narrowed in three ways.
   roster: the exit key is a whole private key, the standard does not
   require a new one when owners change, and the key the current policy
   names settles a witness-only replacement that the current `policy` rule
-  approved, whoever holds it (§9.4). Historical receipt authority never
-  moves. Replacing a key ends its use going forward and leaves its power
-  over the sequences where it was valid (§8.7, §9.2).
+  approved, whoever holds it (§9.4). Historical receipt authority moves
+  for one verifier at a time. Replacing a key ends its use on later
+  entries at once. The key can still sign something that checks against
+  the sequences where it was good, and that is worth nothing to a
+  verifier that has verified the replacement and still counts for one
+  that has not (§8.7, §9.2). Before 2026-11-29 this bullet said the
+  authority never moved.
 - **Keys, not people (H1).** Each of the three is stated of a key. The
   exit key supplies no approval, and possession of it alone confers no
   approval authority. Holding it takes nothing from a member key: a
   current owner who holds member key M and exit key X under
   `policy: 1 of owner` approves a witness-only replacement with M and
   settles it with X. A removed member key is no approval on a later
-  entry and is still one at the sequences where it was on the roster.
+  entry. At the sequences where it was on the roster its signature still
+  passes the first check, and its approval is live only for a verifier
+  that has not verified its removal (§8.7, §9.2).
   The text adds no rule that disqualifies a person for holding an exit
   key. An earlier draft said the exit holder "cannot approve anything"
   and that a former owner or a dropped founder "can approve nothing".
   Those were statements about people and were wrong.
 
-"Retired through verifiable key rotation" is given its group meaning: a
+"Retired through verifiable key rotation" is given its group meaning. A
 member key is retired from approving later entries, and a witness key or
-exit key from settling later entries. The scenario "Founder becomes an
-ordinary member" is kept as written, and the text says it holds under the
-group profile for present roster authorization only. The new scenario
-"Founder who governed alone, under the group profile" shows why: a sole
-founder's founding member key can still approve a witness-only
-replacement on top of the founding entry, and the founding exit key can
-still settle it.
+exit key from settling later entries, by the settled entry that replaces
+it. For the sequences where the key was good, it is retired for each
+verifier once that verifier has verified that entry as an entry of its
+chain, and it is not retired for a verifier on first contact or behind
+(§9.2). The requirement adds "and its stored tip is at that entry or past
+it". That is how the standard's two rules work: the second check reads
+the end state of a chain that has the stored tip, and the tip is stored
+only under a verdict of accept or pending (§10, §14.1). It also adds
+"unless a later entry of its chain names the key again", from §9.2: "A
+key that the group replaced and later named again is in office in an end
+state that names it."
+
+The scenario "Founder becomes an ordinary member" is kept as written, and
+the text says it holds under the group profile for present roster
+authorization, and for the sequences before the handoff only to a
+verifier that has verified the handoff. The scenario "Founder who
+governed alone, under the group profile" shows both sides. A sole
+founder's founding member key can still sign a witness-only replacement
+on top of the founding entry, and the founding exit key can still sign
+its receipt. To a verifier that has verified the entry that dropped the
+founder it is retired evidence, because the founder's approval is no
+longer live, even where the founding exit key is still in office (§9.2,
+"A's and B's old keys with X"). A verifier with no record still stores a
+conflict from it or accepts a chain built on it.
 
 One sentence in the amended text was first written as my own reading of
 §9.4: an old exit key, with the keys that met the `policy` rule of that
 state, "needs no witness" to settle a witness-only replacement there. The
-standard now says it. §9.2, "A's and B's old keys with X": "They need no
-witness." The replacement "names a witness of their choosing, and that
-witness settles the rest of another chain, which is the fork". §9.4 says
-the same of a person who has left and still holds the exit key. The
-second review confirmed the sentence and said to retain it.
+standard at `1dec1d3` said it in so many words, in the example of §9.2,
+and the second review confirmed the sentence and said to retain it. At
+`9a82bc3` that example is rewritten and those words are gone. The
+sentence now rests on §9.4: an exit receipt is the settlement record of a
+witness-only replacement that the `policy` rule approved, and, of a
+verifier that has not verified the relevant changes, "the holder of the
+exit key and those keys can freeze the group or start another chain
+under a witness of their choosing". The requirement keeps the sentence
+and scopes it to such a verifier.
 
 An old exit key is admissible only at a sequence whose predecessor state
 names it. That is not every sequence before the entry that replaced it:
 an exit key first named at sequence 7 and replaced at 12 is admissible
-for a witness-only replacement at 8 to 12, and not at 1 to 7. The
-requirement text and the scenario "Exit key replaced" say so.
+for a witness-only replacement at 8 to 12, and not at 1 to 7. To a
+verifier that has verified the entry at 12 it settles nothing that counts
+at 8 to 12 either (§9.4, Note). The requirement text and the scenario
+"Exit key replaced" say so.
 
 ## Collective control evidence
 
@@ -178,16 +240,48 @@ governance epoch" becomes the standard's stored record: the highest head,
 the tip, a verified conflict (§9.3), and an established unreadable entry
 (§15). The verifier authorizes nothing new under either finding.
 
-The order is the standard's §14.1, and the text states it (M1). A bundle's
-findings are verified and merged into the record first. A finding, stored
-or new, is the verdict, and then neither the tip nor the head is checked
-or changed. Only with no finding may a bundle be refused for the tip or
-the head. The tip test is the standard's: the bundle has the tip entry at
-the tip's sequence, in its chain or as the settled rival that extends the
-chain. The draft before this one said a verifier "SHALL refuse a log that
-does not extend them", with no condition. Under that sentence a verifier
-with a tip at 10 would refuse a bundle ending at 5 that carries two
-settled entries at 5, throw the conflict away, and go on authorizing.
+The order is the standard's §14.1, and the text states it. At `9a82bc3`
+the order has nine steps, and the text follows them:
+
+- The chain and the rivals are verified, without the stored record
+  (step 2).
+- Which evidence counts is decided (step 3, §9.2). A bundle shows a
+  finding only when its chain reaches the record: the stored tip entry is
+  one of its settled entries. A tip carried only as a rival is not
+  reached. For a record with a head and no tip the entry of the stored
+  head takes its place, and a record with neither is reached by every
+  chain. In a bundle that reaches the record, each rival below the end of
+  the chain gets the second check against the end state, and one that is
+  retired evidence is ignored.
+- The findings that are left are merged (step 4).
+- A finding, stored earlier or merged now, is the verdict. The bundle is
+  not refused for the tip, its head is not checked, and the stored tip
+  and head stay (step 5). This holds for every input, so a finding stored
+  earlier governs a bundle that lacks the tip too.
+- Only with no finding may a bundle be refused for the tip or the head
+  (steps 7 and 8). The tip test is the standard's: the bundle has the tip
+  entry at the tip's sequence, in its chain or as the settled rival that
+  extends the chain.
+
+M1, at the third review, had the text merge a bundle's findings before
+the tip could refuse the bundle, as §14.1 did at `1dec1d3`. The scenario
+then was a verifier with a tip at 10 that is given a bundle ending at 5
+with two settled entries at 5. Under M1 it stored the conflict. At
+`9a82bc3` it takes no finding from that bundle and refuses it for the
+tip, and the conflict is stored from a bundle built on the verifier's own
+chain with the second entry as a rival. The reason is in §9.2, "The tip
+comes first": the second check is only as good as the chain that gives
+the end state, and a chain that ends before a key was replaced shows that
+key still in office. The scenario "Finding behind the tip is not refused"
+is therefore replaced by "Finding needs the stored tip".
+
+Two bundles are still not refused for the tip though their chains do not
+reach it, and the text keeps both. One carries the tip as the settled
+rival that extends its chain: it shows no finding and the verdict is
+accept, with a head that is not current (§14.1, the third example). The
+other meets a record that already holds a finding, which is the verdict.
+So the text does not say that every bundle whose chain lacks the tip is
+refused. It says such a bundle shows no finding.
 
 Four more sentences were made exact in the same pass, beyond the places
 the review named. "Current for a new action" and the grant conditions now
@@ -199,9 +293,13 @@ refused (§10).
 
 A conflict is defined here once and used everywhere else (M2): two
 settled entries with one parent, both carried in one bundle and both
-verified in one call. The stored tip is a hash and is never one of the
-two. A verifier shown the two records only in separate bundles does not
-freeze. It keeps to the chain of its tip and refuses the other (§9.3).
+verified in one call. Since `9a82bc3` the bundle's chain must also reach
+the record, and a rival that is retired evidence is not a settled rival
+(§13), so it is not one of the two. The stored tip is a hash and is never
+one of the two. A verifier shown the two records only in separate bundles
+does not freeze. It keeps to the chain of its tip and refuses the other
+(§9.3). The bundle that stores a conflict is built on the chain of the
+verifier's tip and carries the other entry as a rival (§14.1).
 
 The group profile has no group signing key and no group document. The
 five powers are therefore available to nobody. The new text refuses a
@@ -214,8 +312,19 @@ Limits the new text states:
   replaced, can sign a fresh head over an old prefix (§9.1, §9.2). A
   verifier on first contact, or restored from an old record, accepts it.
   The text forbids the contract from claiming otherwise.
-- Keys that were valid at a past sequence keep their power there, and the
-  text points at "Full governance handoff" for it.
+- Against a verifier on first contact or behind, keys that were valid at
+  a past sequence and have since been replaced can still do what "Full
+  governance handoff" describes, and the text points there for it.
+- Retiring replaced keys has costs, and the text states them from §9.2,
+  "What the rule costs". A real equivocation can go unseen by a verifier
+  whose chain has since replaced the witness or the approving members'
+  keys, so two verifiers can stand differently. A verifier that was led
+  onto another chain while it was behind reads the end state from that
+  chain, so the group's own entry where the two part can be retired
+  evidence to it. And a finding stored before a replacement stays.
+- A caller may start a verifier with a record that holds only a tip it
+  learned from a source it trusts (§9.2). The text allows it and says
+  that how the caller learns the tip is not defined.
 - A witness key or an exit key "by itself" cannot author an entry or make
   one effective without its approvals. The words "by itself" follow §9.1,
   which says this is a statement about a witness key alone.
@@ -223,9 +332,10 @@ Limits the new text states:
   its highest head (§10, §14). The standard added the tip at `f2e361f`.
   The sentence was added with H1 and rewritten for M1.
 - A group does not freeze for a verifier that never gets both entries in
-  one bundle. That is less than the inherited conflict requirements say
-  for other profiles, where two records freeze in either order. The
-  added requirement says so under "Conflict".
+  one bundle whose chain has its stored tip, or to which the second entry
+  is retired evidence. That is less than the inherited conflict
+  requirements say for other profiles, where two records freeze in either
+  order. The added requirement says so under "Conflict".
 - The anchor is reserved and undefined (§9.5). It is named as open.
 - An XID document is not evidence of control of a group XID. Whether one
   can be projected at all is open. This change does not depend on the
@@ -253,13 +363,19 @@ new text does:
   receipt time that is the witness's word. A witness that backdates can
   settle an expired entry while its sequence is open. Once another entry
   has settled there the two are a conflict, for a verifier that is given
-  both in one bundle (§9.1 "Backdate" and "Freeze", §9.3, §9.4). The new text forbids the contract from saying an
+  both in one bundle whose chain has its stored tip, unless one of them,
+  carried as a rival, is retired evidence to that verifier (§9.1
+  "Backdate" and "Freeze", §9.2, §9.3, §9.4). Once the group has replaced
+  that witness, its late receipt freezes only a verifier that has not
+  verified the replacement (§9.3). The new text forbids the contract from saying an
   approved, unsettled entry is dead.
 - **Several entries are several handoffs.** Replacing owners can take a
   roster entry that adds and a later one that drops. Each is effective
   when it settles. The new text forbids reporting a transfer of present
   roster authorization until the entry that removes the outgoing holders
-  has settled, and says that is all such an entry moves. An earlier draft
+  has settled, and says that is all such an entry moves for every
+  verifier at once. It retires the removed keys at earlier sequences only
+  for a verifier that has verified it (§9.2). An earlier draft
   said "exclusive control" here. Under the group profile no handoff is
   reported as exclusive (G1).
 - **Incoming evidence is narrow.** Added keys sign, and a member who gains
@@ -344,12 +460,12 @@ Each row of the §16 map was read against the living requirement text.
 |---|---|---|
 | Explicit selectable governance | Implemented | Holds, if "a governance-capable keyspace" is read as the group. See F1. |
 | Exact transition authorization | Implemented | Holds except for "keyspace", which a group signature cannot bind because there is none. See F1. The protocol domain is bound by the `kind` inside the signed content, not by a label on the member signature. |
-| Full governance handoff | Implemented for roster and policy, for the entries after the handoff. The outgoing keys keep their power over the sequences before it (§9.2). | The row read "Implemented for roster and policy" at `086a0e0` and was widened at `f2e361f`. It still says "No group key exists, so no key is retired", which does not answer for the exit key. Amended as a fifth requirement. See F2 and F6. |
+| Full governance handoff | Implemented for roster and policy, for the entries after the handoff. The outgoing keys are retired for each verifier when it verifies the handoff, and a verifier on first contact, or one that has not verified the handoff, is still exposed to them (§9.2). | The row read "Implemented for roster and policy" at `086a0e0`, was widened at `f2e361f` to say the outgoing keys keep their power over the earlier sequences, and was rewritten at `9a82bc3` for key retirement. It now says "No group key exists, so no key has to be destroyed", which still does not answer for the exit key: a roster handoff does not replace it. Amended as a fifth requirement. See F2 and F6. |
 | Optional predeclared recovery | Restricted | Holds. |
-| Conflict and settlement semantics | Implemented | Holds, with one group reading. The standard's freeze is permanent, which the core text allows. A group conflict is two settled entries in one bundle, verified in one call (§9.3, §14.1). Shown in separate bundles they do not freeze. The core text says two records freeze, so the added requirement gives the group reading. |
+| Conflict and settlement semantics | Implemented | Holds, with one group reading. The standard's freeze is permanent for a verifier that has stored it, which the core text allows. A group conflict is two settled entries in one bundle whose chain has the verifier's stored tip, verified in one call, and a rival that is retired evidence is not one of them (§9.2, §9.3, §14.1). Shown in separate bundles they do not freeze. The core text says two records freeze, so the added requirement gives the group reading. |
 | Stable collective XID | Core amendment | Holds. The amended text keeps a permanent freeze (§9.3) apart from a root that cannot be recovered (§8.7). |
-| Governed collective action and identity control | Restricted to delegation | Holds. See F5 on handoff treatment of grants. |
-| Registry authority is independent of discovery | No Registry | Holds. |
+| Governed collective action and identity control | Restricted to delegation | Holds. See F5 on handoff treatment of grants. The row's disclosure now says a replaced operator's key is still trusted by a verifier that has not verified its replacement, and by no other (§9.2). |
+| Registry authority is independent of discovery | No Registry | Holds. The row now says a verifier that has verified the replacement of the witness key no longer takes its word beside the chain (§9.2). The core sentence, that the ordering authority is a single operator, is unchanged. |
 | Version cut rejects legacy administering | Deferred | Holds. Stays open. |
 | Collective control evidence | Core amendment | Holds. |
 | Handoff phases are independently abortable | Restricted, core amendment | Holds, with the abort limit missing from the row. See F3. |
@@ -357,7 +473,7 @@ Each row of the §16 map was read against the living requirement text.
 | Adapter evidence is one transition | Implemented | Holds. Maxima are fixed by the mechanism version (§5.4), not stated in the founding policy. The core text says "the descriptor's stated maximum". Read as the mechanism's, this is met. |
 | Freshness witness for new authority | Restricted, core amendment | Holds, and it is a larger change than "outside new authority" suggests. See F4. |
 | Pre-activation effects are not current | Nothing is staged | Holds. |
-| Migration finality is the outgoing descriptor | Outgoing witness settles | Holds. |
+| Migration finality is the outgoing descriptor | Outgoing witness settles | Holds. The row now ends: the outgoing witness key is retired for a verifier once it has verified the replacement (§9.2). |
 
 ## Findings
 
@@ -396,11 +512,11 @@ third review. The added requirement is written from this table.
 | Exact transition authorization | Not enough. "Keyspace" has no referent, and a founding entry does not carry its own XID. | "Keyspace in an approval": met by the group XID while no keyspace is bound. Founding binds the XID by derivation. The policy is bound through the parent. A later bound keyspace is bound again. |
 | Full governance handoff | The subject is already the guild. The subject fix does nothing for it. See F2. | Nothing. It is amended as its own requirement (G1), so eleven requirements are left unamended. |
 | Optional predeclared recovery | Works as written. The subject is the guild. | Nothing needed. The exit key is named under "Mechanism classes". |
-| Conflict and settlement semantics | Not enough (found at the third review, M2). "With two settlement records, governance SHALL freeze" is true for a group only when both settled entries are in one bundle. | "Conflict": the two records are two settled entries with one parent in one bundle and one call. The tip is never one of them. Separate bundles do not freeze. |
+| Conflict and settlement semantics | Not enough (found at the third review, M2). "With two settlement records, governance SHALL freeze" is true for a group only when both settled entries are in one bundle whose chain has the verifier's stored tip, and the one carried as a rival is not retired evidence. | "Conflict": the two records are two settled entries with one parent in one bundle and one call, in a bundle whose chain has the stored tip. A rival that is retired evidence is not one of them. The tip is never one of them. Separate bundles do not freeze. |
 | Governed collective action and identity control | Works, with most of it not triggered: no signing or identity mechanism is declared. "Membership" is ambiguous once a group and a keyspace each have a roster. | "What a group does not have" and "Membership". |
 | Registry authority is independent of discovery | The Registry clauses are not triggered. The discovery and single-operator clauses apply. | "Discovery": the anchors are the XID and the witness key, and the deployment says the ordering authority is one operator. |
 | Version cut rejects legacy administering | Wrong. Its subject is a keyspace log and its v1 rules. Read for a group it would say a group is recognized by a keyspace genesis profile, and it would put fade, nest, and epoch rules on a group log. | "Version cut": keeps its own subject. Founding a group cuts no keyspace over. |
-| Finality gates secret release | Not enough. It names the classes `local-quorum`, `registry-head`, and `witness-set`. The standard's mechanisms are `quorum-v1` and `witness-v1`. Its release half is never triggered. Its scenario "Settlement equivocates" freezes when a replica sees two records "in either order", which for a group is true only inside one bundle. | "Mechanism classes" maps the two. "What a group does not have" says not triggered is not met. "Conflict" gives the one-bundle reading. |
+| Finality gates secret release | Not enough. It names the classes `local-quorum`, `registry-head`, and `witness-set`. The standard's mechanisms are `quorum-v1` and `witness-v1`. Its release half is never triggered. Its scenario "Settlement equivocates" freezes when a replica sees two records "in either order", which for a group is true only inside one bundle whose chain has the verifier's stored tip, and not for a record that is retired evidence to it. Which of the two a verifier verified first can decide (§9.2, §9.4). | "Mechanism classes" maps the two. "What a group does not have" says not triggered is not met. "Conflict" gives the one-bundle reading, with the tip and retired evidence. |
 | Adapter evidence is one transition | Not enough. "A profile that states no maximum … SHALL be rejected at genesis." A founding policy states none. The limits are fixed by the mechanism version (§5.4). Read strictly, every v1 group would be rejected at founding. | "Limits and compatible sets": naming the mechanism counts as stating its maximum and its compatible set. |
 | Pre-activation effects are not current | Works once "the last activated document and checkpoint" has a meaning for a group. | "Subject": it means the state at the last settled entry. |
 | Migration finality is the outgoing descriptor | Works once "settlement descriptor" has a meaning. The labeled-mix clause is not triggered, because no incoming readiness evidence exists. | "Subject" defines the descriptor. "Mechanism classes" places the exit key as the exceptional recovery. |
@@ -480,7 +596,9 @@ requires. The amended text states the limit.
 
 Second, the requirement ends "Retained full private keys SHALL be retired
 through verifiable key rotation where exclusive control changes." The map
-answers "No group key exists, so no key is retired." The exit key is a
+answered "No group key exists, so no key is retired", and since
+`9a82bc3` answers "No group key exists, so no key has to be destroyed."
+The exit key is a
 whole private key held by the owners (§9.4). When the owners change, the
 standard does not require a new exit key. The reviewer ruled that the
 exit key is a full private key with an operative settlement power, that
@@ -510,69 +628,163 @@ reader should know.
 **F6. Replacing a key ends its use going forward, not its power over the
 sequences where it was valid.** Found while writing this change,
 confirmed by both reviews and by a separate code review of the protocol's
-verifier, and now stated by the standard itself. The standard was amended
-for it at `f2e361f`: §8.7 ("Re-keying takes a key out of the group's
-future. It does not take it out of the group's past."), §9.1, §9.2, now
-titled "Replaced keys", §9.3, §9.4, and the "Full governance handoff" row
-of §16. The earlier §9.2 said a retired witness kept one power. That
-sentence is gone.
+verifier, and then stated by the standard itself. The standard was amended
+for it at `f2e361f`: §8.7 (which then read "Re-keying takes a key out of
+the group's future. It does not take it out of the group's past."), §9.1,
+§9.2, retitled "Replaced keys", §9.3, §9.4, and the "Full governance
+handoff" row of §16. The §9.2 before that said a retired witness kept one
+power. That sentence went at `f2e361f`.
 
-What §9.2 now says, in brief. A receipt is checked under the witness key
-of the policy before its entry, and a rule against the roster before its
-entry. Both go by sequence, and neither asks when a signature was made.
-So, for the sequences where each was good:
+**Revised 2026-11-29.** The finding stands as a statement of what a
+replaced key can still sign. The user did not accept it as the last word
+on what a verifier then does: "If a key is leaked or lost, we need the
+ability to lock a key out and change a group's control. This is really
+important." (identikey-protocol
+`openspec/changes/add-group-verifier/steer.md`). On 2026-11-29 the user
+decided that the standard gets a key-retirement rule, and §8.7, §9 to
+§9.5, §10, §13, §14.1, §15, §16, and §16.1 were amended for it at
+`9a82bc3`. The summary that stood here was of §9.2 at `1dec1d3`, the text
+the fourth review read. It said that old keys with the witness key of
+their sequence could freeze or stop any verifier that was given their
+entry, that a finding was merged before the tip was checked, and that no
+rotation erased this. None of the three holds at `9a82bc3`. The summary
+below replaces it.
 
-- **A replaced witness key alone** can sign a head over an old state and
-  a receipt on an approved entry that was left unsettled. It cannot make
-  an approval.
-- **Old member keys alone** can approve a new entry at an old sequence.
-  They settle nothing.
-- **Old member keys that met the rule, with the witness key of that
-  sequence,** can freeze (a second settled entry, for a verifier that is
-  given it beside the group's own entry in one bundle), stop (an
-  established entry no v1 verifier reads, which needs the `policy` rule), or fork
-  (a policy entry that names a witness of their own, then another chain
-  with a fresh head, accepted by a verifier on first contact or one that
-  has verified nothing past that sequence).
-- **Old member keys that met the `policy` rule, with the exit key of
-  that sequence,** need no witness. They approve a witness-only
-  replacement and settle it with an exit receipt. Beside the group's own
-  entry at that sequence, in one bundle, it is the freeze. It also names a witness of
-  their choosing, which settles the rest of another chain, and that is
-  the fork. It is not the stop: an exit receipt does not establish an
-  unreadable entry (§15).
+What §9.2 says at `9a82bc3`, in brief. A receipt is checked under the
+witness key of the policy before its entry, and a rule against the roster
+before its entry. Both go by sequence, and neither asks when a signature
+was made. So a replaced member key, witness key, or exit key can still
+sign, at any later time, something that checks against the sequences
+where it was good. To a verifier that has verified the key's replacement
+that signature is worth nothing. A verifier that has not verified the
+replacement cannot know of it, and is still exposed. Two rules give this.
 
-An exit key is admissible only at a sequence whose predecessor state
-names it. Expiry limits none of this, because the `exp` of such an entry
-and the time on its receipt are whatever the signers write.
+- **The second check.** A rival is below the end of the chain when its
+  sequence is not past the chain's last settled entry. It is checked
+  against the state at its parent, like any entry, and then against the
+  end state, the state at the chain's last settled entry. The key that
+  signed its receipt must be the witness key in the end state, or for an
+  exit receipt the exit key. Every rule it had to meet must be met again
+  when only live approvals are counted: the member is a member in the end
+  state, holds the key that signed, and holds the rule's role. The rule's
+  role and the number it needs still come from the state before the
+  rival. A rival that fails either part is retired evidence. It is
+  ignored, it is not a second settlement record, it does not establish an
+  unreadable entry, and nothing is stored for it. A rival whose parent is
+  the chain's last settled entry gets no second check, and neither do the
+  entries of the chain. A key that was replaced and later named again is
+  in office in an end state that names it.
+- **The tip comes first.** The second check is only as good as the chain
+  that gives the end state, and a chain that ends before a key was
+  replaced shows that key still in office. So a bundle shows a finding
+  only when its chain has the verifier's stored tip among its settled
+  entries. A bundle whose chain stops short of the tip, or is another
+  chain, shows no conflict and no unsupported sequence, whatever its
+  rivals hold.
 
-What limits it, from §9.2: an honest witness never signs a second receipt
-at a sequence, a past quorum's keys alone settle nothing, and a verifier
-that has verified the real log past the fork point refuses the fork. It
-does not refuse the freeze or the stop. A second settlement record or an
-established unreadable entry counts at any sequence, and it is merged
-into the record before the tip is checked, so the tip cannot refuse the
-bundle that shows it (§14.1).
+The standard's example. Owners A, B, and C found a group with every rule
+`2 of owner`, witness W, and exit key X. W is replaced at 2, D and E join
+at 3, A and B are dropped at 4, and the log runs to 5.
 
-What a freeze needs, from §9.3 and §14.1: both settled entries in one
-bundle, verified in one call. The bundle that stores the conflict carries,
-as a rival, the other chain's entry at the sequence where the two part. A
-verifier that already stored the group's tip and is given the second
-entry only in a bundle of its own refuses that bundle for the tip, stores
-no conflict, and keeps to the group's chain. The tip is a hash, and a
-hash cannot be checked for a parent or a receipt. So the holders of old
-keys freeze a verifier only by getting both entries to it together, and
-the fork reaches only a verifier that has verified nothing past the point
-where the chains part.
+For a verifier whose stored tip is at 5:
+
+- **W alone** can sign a head over the state at 0 or 1, which is never
+  current for this verifier, and a receipt on an approved entry that was
+  left unsettled at 1 or 2. That receipt makes a rival, and the rival is
+  retired evidence, because W is not the witness in the end state.
+- **A's and B's old keys with W** can sign and settle a second entry at 1
+  or 2, readable or not. Beside the group's log it is retired evidence
+  twice over. Their own chain from sequence 1 lacks the tip and is
+  refused.
+- **A's and B's old keys with X.** X is still the exit key at 5, so the
+  first part of the second check holds for a witness-only replacement
+  they settle with an exit receipt. The second part fails, because
+  neither A nor B is a member at 5. The rival is retired evidence.
+- **Any of these in a shorter bundle** shows no finding, because the
+  chain lacks the tip, and the bundle is refused for the tip.
+
+For a verifier whose stored tip is at 1, or one with no record, the same
+keys are in office:
+
+- **Freeze.** Given the log to 1 with the second entry as a rival beside
+  the entry at 1, it stores a conflict.
+- **Stop.** Given an established entry of a kind no v1 verifier
+  implements, made the same way, it stores unsupported. That takes the
+  `policy` rule and a witness receipt. An exit receipt does not establish
+  an unreadable entry (§15).
+- **Fork.** Given their own chain from sequence 1, with a fresh head by a
+  witness of their choosing, it accepts. It stores their head and their
+  tip, and from then on it refuses the group's real log.
+- **Hide.** Given the log to 1 with a fresh head by W, it accepts, and
+  sees none of what came after.
+
+Expiry limits none of this, because the `exp` of such an entry and the
+time on its receipt are whatever the signers write.
+
+What the rule costs, from §9.2:
+
+- A real equivocation can go unseen. A witness that settles two entries
+  at one sequence does it with a key in office. A verifier shown both
+  before that witness is replaced stores the conflict. A verifier that
+  first verifies a chain on which the witness has been replaced, or on
+  which the approving members were since dropped or re-keyed, ignores the
+  other entry when it is shown it afterwards. Two verifiers can then
+  stand differently, and v1 has no way to tell them.
+- The rule serves whichever chain a verifier is on. A verifier that was
+  led onto another chain while it was behind reads the end state from
+  that chain. When that chain drops the group's real members or replaces
+  its witness, the group's real entry where the two part is retired
+  evidence to that verifier and does not freeze it. It refuses the
+  group's real log for the tip.
+- A stored finding stays. A conflict or an unsupported sequence that a
+  verifier stored before it verified a replacement is not lifted by the
+  replacement.
+
+What limits the rest, from §9.2: an honest witness never signs a second
+receipt at a sequence, a past quorum's keys alone settle nothing, a
+verifier keeps its highest head and its tip and never goes back, a caller
+may start a verifier with a record that holds only a tip it learned from
+a source it trusts, and a verifier meeting a group for the first time
+should fetch from more than one place. These reduce the exposure of a
+verifier that is behind or on first contact. They do not remove it.
+Removing it needs the anchor (§9.5).
+
+What a freeze needs now, from §9.3 and §14.1: both settled entries in one
+bundle, verified in one call, in a bundle whose chain has the verifier's
+stored tip, with the rival passing the second check. The bundle that
+stores a conflict is built on the chain of the verifier's tip and
+carries, as a rival, the other chain's entry at the sequence where the
+two part. A verifier that is given the other chain, with its own entry as
+a rival or without it, takes no finding from that bundle and refuses it
+for the tip. The tip is a hash, and a hash cannot be checked for a parent
+or a receipt. So the holders of replaced keys freeze or stop only a
+verifier that has not verified the replacement, and the fork reaches
+only a verifier that has verified nothing past the point where the
+chains part.
+
+§9.4 changed with it. When a dishonest witness settles an earlier
+approved entry while the exit key settles that witness's replacement,
+which of the two a verifier follows depends on which it verifies first. A
+verifier that verifies the exit entry first follows it, and the
+witness's receipt on the other entry is retired evidence. A verifier that
+is given the witness's entry first follows that one and refuses the
+group's log for the tip. Shown the exit entry as a rival on its own
+chain, it freezes, because the exit key is still in office there and the
+owners' approvals are live. Two exits at one sequence still freeze,
+because an exit leaves the exit key in office. The "Conflict" bullet of
+the added requirement carries this: which of two settled entries a
+verifier verified first can decide what the other is to it.
 
 No core requirement is contradicted for other profiles. For a group,
 "Conflict and settlement semantics" and "Finality gates secret release"
 are read through the "Conflict" bullet of the added requirement. The
-consequence for core is also in what a
-handoff may be called. "Full governance handoff" names this historical
-receipt authority, states it of keys, and says no rotation erases it.
-"Collective control evidence" points at it. The scenario "Late receipt on
-an abandoned sibling" in "Handoff phases" stays, as the narrow case.
+consequence for core is also in what a handoff may be called. "Full
+governance handoff" names this historical receipt authority, states it
+of keys, says it ends for each verifier that has verified the
+replacement, and says what is left for a verifier that has not.
+"Collective control evidence" states the order, the second check, and
+the costs. The scenario "Late receipt on an abandoned sibling" in
+"Handoff phases" stays, as the narrow case.
 
 ## Other living specs and code
 
@@ -656,7 +868,22 @@ authorization. The alternative the reader named is to specify a stronger
 profile before any exclusive transfer is claimed. Status: carried out as
 the author's proposal on 2026-11-28, on the reader's recommendation and
 the coordinator's instruction. The requirement is in the delta as a fifth
-MODIFIED block. The user has not confirmed it.
+MODIFIED block. On 2026-11-28 the user left D4 undecided, with the
+group-only limit on conflict, because both rested on what replaced keys
+could still do (`steer.md`).
+
+Revised 2026-11-29. The user decided that the standard gets the
+key-retirement rule, and the standard has it at `9a82bc3`. D4 is
+therefore carried out as "amend": the group handoff is still narrowed to
+a transfer of present roster authorization and is still not reported as
+exclusive, and "retired through verifiable key rotation" now means
+retired for each verifier that has verified the replacement. A verifier
+on first contact, or one that is behind, is still exposed, and the text
+says so. The group-only limit on conflict follows the standard: two
+settled entries with one parent in one bundle, verified in one call, in a
+bundle whose chain has the verifier's stored tip, a rival that is retired
+evidence not counting. Both follow from the user's decision on the
+standard. The user has not separately read the revised core text.
 
 **D5. Durable actions in the freshness list.** The amended text adds "any
 action whose effect outlasts the check" to the actions that need an

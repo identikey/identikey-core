@@ -61,8 +61,10 @@ this ADR change or narrow. The rest stands.
    apply to. ADR-012 is unchanged: a v1 keyspace is governed by its roster
    admins. The XID is stable across roster, rule, key, and witness changes.
    Two things limit what a group can do under it, and they differ. A verified
-   conflict freezes the group for good, and nothing new is authorized. A
-   conflict is two settled entries at one sequence in one bundle. A
+   conflict freezes the group for good for a verifier that has stored it, and
+   nothing new is authorized. A conflict is two settled entries at one sequence
+   in one bundle whose chain has that verifier's stored tip, neither of them
+   retired evidence (item 5). A
    `policy` rule that can no longer be met is not a freeze: the root cannot be
    recovered, and the last state, live grants, heads, and every rule that can
    still be met carry on under the same XID. In either case the members may
@@ -79,7 +81,9 @@ this ADR change or narrow. The rest stands.
    operator. It cannot author an entry or take a group over. It can refuse to
    settle, backdate a receipt, hide a later revocation from a verifier on
    first contact, and end a group in one case, by settling two approved
-   entries at one sequence. The anchor that would let any verifier check what
+   entries at one sequence. Once the group has replaced that witness, a late
+   receipt by it freezes only a verifier that has not verified the replacement
+   (standard §9.2, §9.3). The anchor that would let any verifier check what
    is current is a reserved slot (`mech.anchor`, `none` in v1) with nothing
    defined behind it.
 
@@ -90,30 +94,57 @@ this ADR change or narrow. The rest stands.
    binding proof, and no group signing key.
 
 5. **Handoff, and "a retained key … does not redefine the collective".** For
-   group v1 that clause holds in one sense only. A removed member key cannot
-   approve any entry after the state that removed it. Two other powers do not
-   move with the roster. The exit key is a whole private key, and replacing
-   owners does not replace it: the key the current policy names settles a
-   witness-only replacement the current `policy` rule approved, whoever holds
-   it. The exit key supplies no approval, and holding it takes nothing from a
-   member key. And replacing a key ends its use going forward, not its power
-   over the sequences where it was valid (standard §8.7, §9.2). Keys that met
-   an entry's rule at a past sequence, with the witness key of that sequence,
-   can still make a second settled entry there. It freezes the group for a
-   verifier that is given both settled entries in one bundle and verifies them
-   in one call. A verifier shown the second entry only in a bundle of its own
-   does not freeze: its stored tip is a hash, not the other record, and it
-   keeps to the chain of its tip (standard §9.3, §14.1). With keys that met
-   the `policy` rule there they
-   can also make an entry no v1 verifier can read, which stops a verifier that
-   is given it, or another chain from there, which a verifier on first contact
-   accepts. An old exit key is admissible only at a sequence whose predecessor
-   state names it, and only for a witness-only replacement. With keys that met
-   the `policy` rule there it needs no witness, and the replacement names a
-   witness of the signers' choosing, so in one bundle beside the group's own
-   entry it is the freeze, and it can be the start of another chain. So a group v1 handoff is a transfer of present roster
-   authorization. It is not reported as an exclusive transfer of all
-   governance powers, and no profile that gives one is defined.
+   group v1 that clause holds for every verifier in one sense only. A removed
+   member key cannot approve any entry after the state that removed it. Two
+   other powers do not move with the roster. The exit key is a whole private
+   key, and replacing owners does not replace it: the key the current policy
+   names settles a witness-only replacement the current `policy` rule approved,
+   whoever holds it. The exit key supplies no approval, and holding it takes
+   nothing from a member key. And a replaced key can still sign. An entry at a
+   past sequence is checked against the state before it, whenever it is made,
+   so a replaced member key, witness key, or exit key can still sign something
+   that checks against the sequences where it was good (standard §9.2).
+
+   The standard retires such a key for each verifier separately (standard
+   §8.7, §9.2, §13, §14.1, as amended at protocol `9a82bc3`; decided by the
+   user on 2026-11-29, identikey-protocol
+   `openspec/changes/add-group-verifier/steer.md`). A rival beside a bundle's
+   chain, not past the chain's last settled entry, is checked a second time
+   against the state at that entry. The key that signed its receipt must still
+   be the witness key, or for an exit receipt the exit key, named there, and
+   each rule it had to meet must be met by approvals whose members still hold,
+   in that state, the key that signed and the rule's role. Otherwise it is
+   retired evidence and is ignored. And a bundle shows a conflict or an
+   established unreadable entry only when its chain has the verifier's stored
+   tip among its settled entries. So once a verifier has verified the entry
+   that replaces a key, as an entry of its chain, an entry that needs that key
+   freezes nothing and stops nothing for that verifier, unless a later entry of
+   the chain names the key again, and a chain that leaves its chain before its
+   tip is not accepted. A conflict or an unreadable entry the verifier had
+   already stored stays.
+
+   A verifier on first contact, or one that is behind the replacement, cannot
+   know of it and is still exposed. To it, keys that met an entry's rule at a
+   past sequence, with the witness key of that sequence, can still make a
+   second settled entry there, which is a conflict when the verifier verifies
+   both in one bundle whose chain has its stored tip. A verifier shown the two
+   only in separate bundles does not freeze: its stored tip is a hash, not the
+   other record, and it keeps to the chain of its tip (standard §9.3, §14.1). With keys that met the `policy`
+   rule there they can also make an entry no v1 verifier can read, which stops
+   such a verifier, or another chain from there, which it accepts. An old exit
+   key is admissible only at a sequence whose predecessor state names it, and
+   only for a witness-only replacement. With keys that met the `policy` rule
+   there it needs no witness, and the replacement names a witness of the
+   signers' choosing, so to such a verifier it can be the second entry of a
+   conflict or the start of another chain. Retirement has costs the standard
+   states: a real equivocation by a witness can go unseen by a verifier whose
+   chain has since replaced that witness or the approving members' keys, and a
+   verifier that was led onto another chain while it was behind reads
+   retirement from that chain (standard §9.2). So a group v1 handoff is a
+   transfer of present roster authorization, and it retires the outgoing keys
+   for each verifier that has verified it and for no other. It is not reported
+   as an exclusive transfer of all governance powers, and no profile that gives
+   one is defined.
 
 Vocabulary. **Guild** stays the product word. In the protocol the governed
 actor is a **group** and a shared-key lineage is a **keyspace**. ADR-012's "a

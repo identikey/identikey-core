@@ -7,17 +7,25 @@
 **Preparation:** 2026-11-28. Upstream is identikey-protocol
 `docs/standards/identikey-group-v1.md`, folded there on 2026-11-27 with
 its change `add-governed-groups` (`086a0e0`) and amended on 2026-11-28
-(`f2e361f`, `b3f8892`, `12dbfef`, `eaff0e7`, `657c5ae`, `1dec1d3`).
-This change adopts it as it stands at `1dec1d3`. Anchors: that standard's §16 and §16.1; the
+(`f2e361f`, `b3f8892`, `12dbfef`, `eaff0e7`, `657c5ae`, `1dec1d3`) and
+on 2026-11-29 (`9a82bc3`, key retirement and the roles limit).
+This change adopts it as it stands at `9a82bc3`. Anchors: that standard's §16 and §16.1; the
 archived protocol design, sections "Identifier" and "Map to the core
 governance contract"; `openspec/specs/keyspace-governance/spec.md` (blob
 `7164e54`); `docs/ARCHITECTURE.md` ADR-013. Outcome: revision of an
 accepted contract. Revised 2026-11-28 after the advise send-back
 `reviews/2026-11-28-advise.md` (G1, G2) and again after
 `reviews/2026-11-28-advise-2.md` (H1) and
-`reviews/2026-11-28-advise-3.md` (M1, M2), so a fresh advise is owed.
+`reviews/2026-11-28-advise-3.md` (M1, M2), and accepted in
+`reviews/2026-11-28-advise-4.md` at core `fd6c750`, against the standard
+at `1dec1d3`. Revised 2026-11-29 for the standard's key-retirement rule
+at `9a82bc3`. That accept does not cover the revised text, so a fresh
+advise is owed.
 Authority: none. The user's decisions are in the
-protocol change's `steer.md`. They decided the standard. They did not
+protocol change's `steer.md`, and the decision of 2026-11-29 on key
+retirement is in identikey-protocol
+`openspec/changes/add-group-verifier/steer.md`. They decided the
+standard. They did not
 activate this change. It alters living commitments, so it stays PENDING
 until the user has read it.
 
@@ -39,10 +47,12 @@ breaching its own contract.
 ## What
 
 - Capability `keyspace-governance`. Five requirements are modified. The
-  fifth, "Full governance handoff", is the author's proposal on the
-  reviewer's recommendation, awaiting the user's word (decision D4 in
-  `design.md`). One requirement is added, also as the author's proposal
-  awaiting the user's word (D1). None is removed.
+  fifth, "Full governance handoff", began as the author's proposal on the
+  reviewer's recommendation (decision D4 in `design.md`). It now follows
+  the user's decision of 2026-11-29 on the standard, and the user has not
+  separately read the revised text. One requirement is added, as the
+  author's proposal (D1). `steer.md` in this directory records where each
+  decision stands. None is removed.
 - "Stable collective XID". Under the group profile the XID is the hash of
   the founding entry and no inception key exists. Group v1 binds no
   keyspace. The binding rules stay for a later profile. A verified
@@ -50,22 +60,32 @@ breaching its own contract.
   met is not a freeze: the root cannot be recovered, and the last state,
   live grants, heads, and every rule that can still be met carry on under
   the same XID.
-- **Proposed by the author on the reviewer's recommendation, not yet
-  confirmed by the user (D4).** "Full governance handoff". The living
+- **Proposed by the author on the reviewer's recommendation (D4), and
+  revised on 2026-11-29 for the key-retirement rule the user decided for
+  the standard. The user has not separately read the revised text.**
+  "Full governance handoff". The living
   block stays whole for every other profile. Under the group profile a
   handoff is a transfer of present roster authorization and is not
   reported as an exclusive transfer of all governance powers. Replacing
-  owners does not replace the exit key. Replacing a key ends its use going
-  forward and leaves its power over the sequences where it was valid. Each
+  owners does not replace the exit key. Replacing a key ends its use on
+  later entries at once. For the sequences where it was good, the key is
+  retired for each verifier once that verifier has verified the entry
+  that replaces it. A verifier on first contact, or one that is behind
+  the replacement, is still exposed to it. Each
   power is stated of a key and not of the person who holds it. The
   incoming-evidence limits are stated.
 - "Collective control evidence". Under the group profile the evidence is
   the XID, the log from the founding entry, and a head. The group has no
   signing key and no document, so nobody holds Sign, Auth, Elect,
   Transfer, or Update for it. A verifier takes a bundle in the standard's
-  order: findings are merged before the tip or the head can refuse it. A
-  conflict is two settled entries in one bundle, verified in one call. A witness can hide a later entry from a
-  verifier on first contact, and the text says so.
+  order: a finding already stored governs first, and a bundle shows a new
+  finding only when its chain has the verifier's stored tip. A rival
+  beside the chain is checked a second time against the state at the
+  chain's end, and one that needs a replaced key is retired evidence and
+  is ignored. A conflict is two settled entries in one such bundle,
+  verified in one call, and retired evidence is not one of them. A witness can hide a later entry from a
+  verifier on first contact, and the text says so, with the costs of key
+  retirement that the standard states.
 - "Handoff phases are independently abortable". A profile with no secret
   and no control key may run the four phases in a restricted form, one
   entry per handoff. That form has no abort, and expiry holds only
@@ -107,9 +127,9 @@ breaching its own contract.
 - Capabilities: MODIFIED `keyspace-governance` ("Stable collective XID",
   "Full governance handoff", "Collective control evidence", "Handoff
   phases are independently abortable", "Freshness witness for new
-  authority"). "Full governance handoff" is the author's proposal for
-  decision D4. ADDED "The governed actor may be a group", the author's
-  proposal for decision D1. The user has confirmed neither. Nothing is
+  authority"). "Full governance handoff" is for decision D4. ADDED "The
+  governed actor may be a group", for decision D1. `steer.md` records
+  where each decision stands. Nothing is
   REMOVED. The spec's opening paragraph is replaced at fold, under D1.
 - ADRs: will amend `docs/ARCHITECTURE.md` ADR-013, by addition. The
   decision in its item 1 stands. The construction behind it changes.
@@ -117,8 +137,12 @@ breaching its own contract.
   and the v1 keyspace wire are untouched.
 - What core promises less of after this change: a guild no longer has to
   be bound to a keyspace, the group profile has no abort, a group handoff
-  is not an exclusive transfer of control, a group freezes only for a
-  verifier that is given both settled entries in one bundle, and a grant
+  is not an exclusive transfer of control, a replaced key is retired only
+  for a verifier that has verified its replacement, a group freezes only
+  for a verifier that is given both settled entries in one bundle whose
+  chain has its stored tip and to which neither is retired evidence, a
+  real equivocation can go unseen by a verifier whose chain has since
+  replaced the witness or the approvers, and a grant
   can be honored for a bounded time after the entry that ends it.
 
 ## User journey & surfaces
@@ -149,4 +173,5 @@ No new UI because this change edits contract text only, and its outcome reaches 
 - Correcting the two stale paths in ADR-013's Status paragraph. A direct
   fix under `openspec/AGENTS.md`.
 - Any change to identikey-protocol. Finding F6 in `design.md` was taken
-  up there, in that repo's own amendment at `f2e361f`.
+  up there, in that repo's own amendment at `f2e361f`, and again at
+  `9a82bc3`, where the key-retirement rule the user decided was written.

@@ -1,6 +1,6 @@
 # steer align-governance-with-group-v1
 
-**When.** 2026-11-28
+**When.** 2026-11-28, and 2026-11-29 for D4 and the conflict limit
 **Depth.** standard
 
 The decisions D1 to D6 are set out in `design.md`, "Decisions for the
@@ -25,14 +25,34 @@ user". This file records the answers.
   freshness and consume list.
 - D6, left to the author by the user: the dated amendment block on
   ADR-013, with the pointer on decision 1. No new ADR.
+- Key retirement, user, 2026-11-29: "yeah write the retirement rule."
+  The user decided that the standard gets the key-retirement rule
+  (identikey-protocol `openspec/changes/add-group-verifier/steer.md`,
+  ruling R1 in that change's `design.md`). The standard has it at
+  protocol `9a82bc3`: once a verifier has verified the entry that
+  replaces a key, that key proves nothing new to it at any sequence, and
+  a verifier on first contact or behind the replacement is still
+  exposed. This decision was about the standard. Two things in this
+  change follow from it.
+  - D4 is carried out as "amend". The group handoff is still a transfer
+    of present roster authorization and is still not reported as an
+    exclusive transfer. "Retired through verifiable key rotation" now
+    means retired for each verifier that has verified the replacement,
+    and not retired for a verifier that has not.
+  - The group-only limit on conflict follows the standard. A conflict
+    is two settled entries with one parent in one bundle, verified in
+    one call, where the bundle's chain has the verifier's stored tip. A
+    rival that is retired evidence does not count.
+
+  Both follow from the user's decision on the standard. The user has
+  not separately read the revised core text. The reader's accept at
+  `fd6c750` was of the text before this revision and does not cover it.
+  The change stays PENDING.
 
 ## Not decided
 
-- D4 and the group-only limit on conflict. Both rest on what replaced
-  keys can still do. The user does not accept that as it stands and has
-  asked whether rotation can remove an old key's authority over the
-  past (see `identikey-protocol`
-  `openspec/changes/add-group-verifier/steer.md`). If the standard
-  changes there, "Full governance handoff" and the historical receipt
-  authority text here change with it, and the reader's accept at
-  `fd6c750` no longer covers them. The change stays PENDING.
+- Nothing is left here from 2026-11-28. D4 and the group-only limit on
+  conflict stood here until 2026-11-29. The user did not accept that a
+  replaced key kept its power over the sequences where it was valid,
+  and asked whether rotation can remove an old key's authority over the
+  past. The answer is the key-retirement rule above.
