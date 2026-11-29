@@ -73,8 +73,8 @@ and is not defined here.
 
 #### Scenario: Stranded root cannot be recovered
 - GIVEN that same group
-- WHEN the admins, the witness, or the exit key holder try to re-key an owner or lower the `policy` rule
-- THEN no such entry is approved, the `policy` rule stays as it is, and the members who want a working root found a new group under a new XID.
+- WHEN an entry that re-keys an owner or lowers the `policy` rule carries admin signatures only, with a witness receipt or an exit receipt
+- THEN it is not approved, the `policy` rule stays as it is, and the members who want a working root found a new group under a new XID.
 
 ### Requirement: Full governance handoff
 <!-- base: 7164e54db5561b37fb9101b7a0ee6e54a573d039 openspec/specs/keyspace-governance/spec.md -->
@@ -105,28 +105,40 @@ A group handoff concerns three powers. They move separately, and a report of a
 handoff SHALL say which of them have moved.
 
 - **Present roster authorization.** Once the entry that removes the outgoing
-  holders has settled, their keys SHALL NOT count as approvals on any entry
-  after that state. This is the only power that replacing owners or roles moves.
+  holders has settled, the keys it removes SHALL NOT count as approvals on any
+  entry after that state. They still count on an entry at an earlier sequence,
+  as "Historical receipt authority" says. This is the only power that replacing
+  owners or roles moves.
 - **Current exit settlement authority.** The exit key is a whole private key.
-  Replacing owners or roles does not replace it and is not required to. Whoever
-  holds the exit key the current policy names can settle a witness-only
-  replacement that the current `policy` rule approved, whether or not that
-  person is still on the roster (standard §9.4). That holder cannot approve
-  anything. This authority moves only when a settled policy entry names a
-  different exit key, and then only for later entries. The log does not show
-  who holds a key.
+  Replacing owners or roles does not replace it and is not required to. The
+  exit key the current policy names settles a witness-only replacement that the
+  current `policy` rule approved, whoever holds that key and whether or not
+  that person is on the roster (standard §9.4). Possession of the exit key
+  alone confers no approval authority, and the exit key SHALL NOT supply a
+  member approval. Holding it takes nothing from a member key: a person who
+  holds an eligible member key and the exit key approves with the one and
+  settles with the other. This authority moves only when a settled policy entry
+  names a different exit key, and then only for later entries. The log does not
+  show who holds a key.
 - **Historical receipt authority.** Replacing a key ends its use going forward.
   It does not end its power over the sequences where it was valid. An entry at
   a past sequence is judged under the roster, the witness key, and the exit key
-  of the state before it, whenever it is made. The holders of keys that met a
-  rule there, with the witness key of that time, can still produce a second
-  settled entry at that sequence, which freezes the group for a verifier that
-  sees both; an established entry there that a verifier cannot read, which
-  stops that verifier; or another chain from that sequence with a fresh head,
-  which a verifier on first contact accepts. The exit key of that time can
-  settle there only a witness-only replacement that the `policy` rule of that
-  time approved, and with the keys that met that rule it needs no witness to do
-  so. No rotation erases this authority.
+  of the state before it, whenever it is made, and it still has to pass every
+  check the standard makes. Keys that met an entry's rule in that state, with
+  the witness key that state names, can still produce a second settled entry at
+  that sequence, which freezes the group for a verifier that sees both. Keys
+  that met the `policy` rule in that state, with that witness key, can also
+  produce an established entry there that a verifier cannot read, which stops
+  that verifier, or another chain from that sequence with a fresh head, which a
+  verifier accepts on first contact or when it has verified nothing past that
+  sequence. An exit key is admissible only at a sequence whose predecessor
+  state names it. There it can settle only a witness-only replacement that the
+  `policy` rule of that state approved. With the keys that met that rule it
+  needs no witness to do so, and the replacement names a witness of the
+  signers' choosing, so it is the freeze and can be the start of another chain.
+  An exit receipt cannot establish an entry that a verifier cannot read. The
+  keys of a past quorum alone settle nothing. No rotation erases this authority
+  (standard §8.7, §9.2).
 
 Under the group profile, "retired through verifiable key rotation" SHALL mean
 this and no more: a member key is retired from approving later entries by the
@@ -148,22 +160,27 @@ present roster authorization only.
 #### Scenario: Owners replaced, exit key kept
 - GIVEN a group whose owners were all replaced by settled roster entries, and whose policy still names an exit key that a former owner holds
 - WHEN the current owners approve a witness-only replacement and the witness refuses to settle it
-- THEN the former owner can settle it with an exit receipt and can approve nothing, and the handoff is reported as a transfer of present roster authorization and not of exit authority
+- THEN the exit key settles it with an exit receipt and supplies no approval, the former owner's removed roster keys are not approvals on that entry, and the handoff is reported as a transfer of present roster authorization and not of exit authority
+
+#### Scenario: Current owner also holds the exit key
+- GIVEN a group under `policy: 1 of owner` whose one owner holds member key M and the distinct exit key X
+- WHEN that owner approves a witness-only replacement with M and settles it with X
+- THEN the entry is approved and settled, M is the approval and X is the settlement, and holding X disqualifies nothing
 
 #### Scenario: Exit key replaced
 - GIVEN a settled policy entry at sequence 12 that names a new exit key
 - WHEN the old exit key signs a receipt for a witness-only replacement at sequence 13 or later
-- THEN that receipt is not a settlement record, and the old key is still admissible for a witness-only replacement at sequence 12 or earlier
+- THEN that receipt is not a settlement record, and the old key is still admissible for a witness-only replacement at sequence 12, and at an earlier sequence only where the predecessor state names it
 
 #### Scenario: Past quorum signs at an old sequence
-- GIVEN owners who met the `policy` rule in the state at sequence 4 and were dropped at sequence 9, and the witness key that was in office at sequence 4
-- WHEN they sign and settle a second policy entry whose parent is the entry at sequence 4
-- THEN a verifier that holds both entries at sequence 5 reports a conflict and freezes at sequence 4, a verifier on first contact that is shown only their chain with a fresh head accepts it, and their signatures on an entry after sequence 9 are not approvals
+- GIVEN owner keys that met the `policy` rule in the state at sequence 4 and were removed at sequence 9, and the witness key that state names
+- WHEN those keys sign, and that witness key settles, a second policy entry whose parent is the entry at sequence 4
+- THEN a verifier that holds both entries at sequence 5 reports a conflict and freezes at sequence 4, a verifier on first contact that is shown only that chain with a fresh head accepts it, and signatures by those removed keys on an entry after sequence 9 are not approvals
 
 #### Scenario: Founder who governed alone, under the group profile
 - GIVEN a group founded by one owner who holds the founding exit key, and a later settled handoff to three other owners that drops the founder
-- WHEN the founder signs a witness-only replacement whose parent is the founding entry and settles it with the founding exit key
-- THEN a verifier that holds the group's chain and is shown that entry reports a conflict at sequence 1, the founder can approve nothing on the current state, and this contract does not report the handoff as exclusive
+- WHEN the founder's founding member key signs a witness-only replacement whose parent is the founding entry, and the founding exit key settles it
+- THEN a verifier that holds the group's chain and is shown that entry reports a conflict at sequence 1, the founder's removed member key is not an approval on any entry after the state that dropped it, and this contract does not report the handoff as exclusive
 
 #### Scenario: Policy gives a role the root without its holders signing
 - GIVEN a settled policy entry that makes `auditor` the role of the `policy` rule, signed by none of the auditors
@@ -191,12 +208,13 @@ the policy before it, and settled. A verifier SHALL treat that state as current
 for a new action only with a head over the last entry of the longest valid chain
 it holds, signed by the witness named in the state at that entry, that meets the
 action's freshness rule. A verifier SHALL keep the highest head it has accepted
-for an XID and SHALL refuse a log that does not extend it. It SHALL keep a
-verified conflict and an established unreadable entry as durably as that head,
-and under either it SHALL authorize nothing new for the group. A receipt or a
-head alone SHALL NOT be control evidence: the witness and the exit key SHALL NOT
-be able to author an entry, change the roster or the rules, or make an entry
-effective that lacks its approvals.
+for an XID and the tip of the longest chain it has verified, and SHALL refuse a
+log that does not extend them. It SHALL keep a verified conflict and an
+established unreadable entry as durably as that head, and under either it SHALL
+authorize nothing new for the group. A receipt or a head alone SHALL NOT be
+control evidence: a witness key or an exit key by itself SHALL NOT be able to
+author an entry, change the roster or the rules, or make an entry effective
+that lacks its approvals.
 
 That evidence shows the state is current only as far as the witness is honest.
 The witness, including one the group has since replaced, can sign a fresh head

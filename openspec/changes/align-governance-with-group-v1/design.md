@@ -5,8 +5,11 @@
 Proposed contract text. Nothing here is living until the user has read it,
 an architecture reader has accepted it, and it is folded.
 
-The source is identikey-protocol `docs/standards/identikey-group-v1.md` as
-last changed by protocol commit `086a0e0` (2026-11-27). Its §16 maps each
+The source is identikey-protocol `docs/standards/identikey-group-v1.md`.
+This change was first written against protocol commit `086a0e0`
+(2026-11-27). The standard was then amended on 2026-11-28 at `f2e361f`,
+and again at `b3f8892` and `12dbfef`. Section numbers and quotations
+below are of the standard as it stands at `12dbfef`. Its §16 maps each
 of the sixteen requirements in
 `openspec/specs/keyspace-governance/spec.md` to what the standard does,
 and names four that need a core amendment. This change amends those four
@@ -20,7 +23,10 @@ The architecture review of 2026-11-28 (`reviews/2026-11-28-advise.md`,
 reader `astra-arch-review`) sent this change back with two required
 changes. G1: "Full governance handoff" cannot stand unamended. G2: a
 `policy` rule that cannot be met is not a freeze. Both are carried out
-below, and a fresh advise is owed.
+below. The second review (`reviews/2026-11-28-advise-2.md`, same reader)
+resolved G2, partly resolved G1, and sent back one item. H1: authority
+belongs to a credential, not to the person who holds it. That is carried
+out too, and a fresh advise is owed.
 
 The user's decisions behind the standard are in identikey-protocol
 `openspec/changes/archive/2026-11-27-add-governed-groups/steer.md`. The
@@ -109,11 +115,22 @@ narrowed in three ways.
 - **Three powers.** Present roster authorization moves when the removing
   entry settles. Current exit settlement authority does not move with the
   roster: the exit key is a whole private key, the standard does not
-  require a new one when owners change, and whoever holds it can settle a
-  witness-only replacement that the current `policy` rule approved
-  (§9.4). Historical receipt authority never moves. Replacing a key ends
-  its use going forward and leaves its power over the sequences where it
-  was valid.
+  require a new one when owners change, and the key the current policy
+  names settles a witness-only replacement that the current `policy` rule
+  approved, whoever holds it (§9.4). Historical receipt authority never
+  moves. Replacing a key ends its use going forward and leaves its power
+  over the sequences where it was valid (§8.7, §9.2).
+- **Keys, not people (H1).** Each of the three is stated of a key. The
+  exit key supplies no approval, and possession of it alone confers no
+  approval authority. Holding it takes nothing from a member key: a
+  current owner who holds member key M and exit key X under
+  `policy: 1 of owner` approves a witness-only replacement with M and
+  settles it with X. A removed member key is no approval on a later
+  entry and is still one at the sequences where it was on the roster.
+  The text adds no rule that disqualifies a person for holding an exit
+  key. An earlier draft said the exit holder "cannot approve anything"
+  and that a former owner or a dropped founder "can approve nothing".
+  Those were statements about people and were wrong.
 
 "Retired through verifiable key rotation" is given its group meaning: a
 member key is retired from approving later entries, and a witness key or
@@ -121,16 +138,24 @@ exit key from settling later entries. The scenario "Founder becomes an
 ordinary member" is kept as written, and the text says it holds under the
 group profile for present roster authorization only. The new scenario
 "Founder who governed alone, under the group profile" shows why: a sole
-founder who kept the founding exit key can still settle a witness-only
-replacement on top of the founding entry.
+founder's founding member key can still approve a witness-only
+replacement on top of the founding entry, and the founding exit key can
+still settle it.
 
-One sentence in the amended text is my own reading of §9.4 and is not
-stated in the standard or the review: an old exit key, with the keys that
-met the `policy` rule of that time, "needs no witness" to settle a
-witness-only replacement at that sequence. §9.4 asks for the `policy`
-rule and the prior policy's exit key and for nothing from the witness.
-The replacement names a witness of the signers' choosing, so the same
-people can then continue that chain and sign heads over it.
+One sentence in the amended text was first written as my own reading of
+§9.4: an old exit key, with the keys that met the `policy` rule of that
+state, "needs no witness" to settle a witness-only replacement there. The
+standard now says it. §9.2, "A's and B's old keys with X": "They need no
+witness." The replacement "names a witness of their choosing, and that
+witness settles the rest of another chain, which is the fork". §9.4 says
+the same of a person who has left and still holds the exit key. The
+second review confirmed the sentence and said to retain it.
+
+An old exit key is admissible only at a sequence whose predecessor state
+names it. That is not every sequence before the entry that replaced it:
+an exit key first named at sequence 7 and replaced at 12 is admissible
+for a witness-only replacement at 8 to 12, and not at 1 to 7. The
+requirement text and the scenario "Exit key replaced" say so.
 
 ## Collective control evidence
 
@@ -162,6 +187,13 @@ Limits the new text states:
   The text forbids the contract from claiming otherwise.
 - Keys that were valid at a past sequence keep their power there, and the
   text points at "Full governance handoff" for it.
+- A witness key or an exit key "by itself" cannot author an entry or make
+  one effective without its approvals. The words "by itself" follow §9.1,
+  which says this is a statement about a witness key alone.
+- The verifier keeps the tip of the longest chain it has verified beside
+  its highest head. The standard added the tip at `f2e361f` (§10, §14).
+  Without it the core text would ask less of a verifier than the standard
+  does. This sentence was added with H1 and no review asked for it.
 - The anchor is reserved and undefined (§9.5). It is named as open.
 - An XID document is not evidence of control of a group XID. Whether one
   can be projected at all is open. This change does not depend on the
@@ -280,7 +312,7 @@ Each row of the §16 map was read against the living requirement text.
 |---|---|---|
 | Explicit selectable governance | Implemented | Holds, if "a governance-capable keyspace" is read as the group. See F1. |
 | Exact transition authorization | Implemented | Holds except for "keyspace", which a group signature cannot bind because there is none. See F1. The protocol domain is bound by the `kind` inside the signed content, not by a label on the member signature. |
-| Full governance handoff | Implemented for roster and policy | Does not hold as an unqualified whole. Amended as a fifth requirement. See F2 and F6. |
+| Full governance handoff | Implemented for roster and policy, for the entries after the handoff. The outgoing keys keep their power over the sequences before it (§9.2). | The row read "Implemented for roster and policy" at `086a0e0` and was widened at `f2e361f`. It still says "No group key exists, so no key is retired", which does not answer for the exit key. Amended as a fifth requirement. See F2 and F6. |
 | Optional predeclared recovery | Restricted | Holds. |
 | Conflict and settlement semantics | Implemented | Holds. The standard's freeze is permanent, which the core text allows. |
 | Stable collective XID | Core amendment | Holds. The amended text keeps a permanent freeze (§9.3) apart from a root that cannot be recovered (§8.7). |
@@ -443,35 +475,54 @@ is contradicted. It is a difference from the accepted design that a
 reader should know.
 
 **F6. Replacing a key ends its use going forward, not its power over the
-sequences where it was valid.** Confirmed by the review, ruling (e), and
-by a separate code review of the protocol's verifier, and wider than
-first stated here.
+sequences where it was valid.** Found while writing this change,
+confirmed by both reviews and by a separate code review of the protocol's
+verifier, and now stated by the standard itself. The standard was amended
+for it at `f2e361f`: §8.7 ("Re-keying takes a key out of the group's
+future. It does not take it out of the group's past."), §9.1, §9.2, now
+titled "Replaced keys", §9.3, §9.4, and the "Full governance handoff" row
+of §16. The earlier §9.2 said a retired witness kept one power. That
+sentence is gone.
 
-A receipt is checked under the witness key of the policy before the
-entry, and a rule under the roster before the entry, whenever the entry
-is made (§9, §13, §15). So the first draft's case, a late receipt on a
-sibling that was approved long ago, is one case of three. The holders of
-keys that met a rule at a past sequence, with the witness key of that
-time, can later make:
+What §9.2 now says, in brief. A receipt is checked under the witness key
+of the policy before its entry, and a rule against the roster before its
+entry. Both go by sequence, and neither asks when a signature was made.
+So, for the sequences where each was good:
 
-- a second settled entry at that sequence, which is a conflict and a
-  permanent freeze for a verifier that sees both;
-- an established entry there that a verifier cannot read, which that
-  verifier stores as unsupported;
-- another chain from that sequence with a fresh head, which a verifier
-  on first contact accepts.
+- **A replaced witness key alone** can sign a head over an old state and
+  a receipt on an approved entry that was left unsettled. It cannot make
+  an approval.
+- **Old member keys alone** can approve a new entry at an old sequence.
+  They settle nothing.
+- **Old member keys that met the rule, with the witness key of that
+  sequence,** can freeze (a second settled entry), stop (an established
+  entry no v1 verifier reads, which needs the `policy` rule), or fork
+  (a policy entry that names a witness of their own, then another chain
+  with a fresh head, accepted by a verifier on first contact or one that
+  has verified nothing past that sequence).
+- **Old member keys that met the `policy` rule, with the exit key of
+  that sequence,** need no witness. They approve a witness-only
+  replacement and settle it with an exit receipt. Beside the group's own
+  entry at that sequence it is the freeze. It also names a witness of
+  their choosing, which settles the rest of another chain, and that is
+  the fork. It is not the stop: an exit receipt does not establish an
+  unreadable entry (§15).
 
-An old exit key can do the first, and only for a witness-only
-replacement. §9.2 says a retired witness "keeps one power". It keeps
-more. The protocol standard is being amended in its own repository to
-say so (§8.7, §9.1, §9.2). This change does not edit it.
+An exit key is admissible only at a sequence whose predecessor state
+names it. Expiry limits none of this, because the `exp` of such an entry
+and the time on its receipt are whatever the signers write.
+
+What limits it, from §9.2: an honest witness never signs a second receipt
+at a sequence, a past quorum's keys alone settle nothing, and a verifier
+that has verified the real log past the fork point refuses the fork. It
+does not refuse the freeze or the stop, which count at any sequence.
 
 No core requirement is contradicted: "Conflict and settlement semantics"
 already freezes on two records. The consequence for core is in what a
-handoff may be called. "Full governance handoff" now names this
-historical receipt authority and says no rotation erases it. "Collective
-control evidence" points at it. The scenario "Late receipt on an
-abandoned sibling" in "Handoff phases" stays, as the narrow case.
+handoff may be called. "Full governance handoff" names this historical
+receipt authority, states it of keys, and says no rotation erases it.
+"Collective control evidence" points at it. The scenario "Late receipt on
+an abandoned sibling" in "Handoff phases" stays, as the narrow case.
 
 ## Other living specs and code
 

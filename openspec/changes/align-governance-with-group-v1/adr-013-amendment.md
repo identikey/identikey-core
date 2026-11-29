@@ -89,20 +89,26 @@ this ADR change or narrow. The rest stands.
    binding proof, and no group signing key.
 
 5. **Handoff, and "a retained key … does not redefine the collective".** For
-   group v1 that clause holds in one sense only. A removed holder's key cannot
+   group v1 that clause holds in one sense only. A removed member key cannot
    approve any entry after the state that removed it. Two other powers do not
    move with the roster. The exit key is a whole private key, and replacing
-   owners does not replace it: whoever holds the key the current policy names
-   can settle a witness-only replacement the current `policy` rule approved.
-   And replacing a key ends its use going forward, not its power over the
-   sequences where it was valid. The holders of keys that met a rule at a past
-   sequence, with the witness key of that time, can still make a second
-   settled entry there, which freezes the group for a verifier that sees both,
-   or another chain from there, which a verifier on first contact accepts. An
-   old exit key can settle only a witness-only replacement there. So a group
-   v1 handoff is a transfer of present roster authorization. It is not
-   reported as an exclusive transfer of all governance powers, and no profile
-   that gives one is defined.
+   owners does not replace it: the key the current policy names settles a
+   witness-only replacement the current `policy` rule approved, whoever holds
+   it. The exit key supplies no approval, and holding it takes nothing from a
+   member key. And replacing a key ends its use going forward, not its power
+   over the sequences where it was valid (standard §8.7, §9.2). Keys that met
+   an entry's rule at a past sequence, with the witness key of that sequence,
+   can still make a second settled entry there, which freezes the group for a
+   verifier that sees both. With keys that met the `policy` rule there they
+   can also make an entry no v1 verifier can read, which stops a verifier that
+   is given it, or another chain from there, which a verifier on first contact
+   accepts. An old exit key is admissible only at a sequence whose predecessor
+   state names it, and only for a witness-only replacement. With keys that met
+   the `policy` rule there it needs no witness, and the replacement names a
+   witness of the signers' choosing, so it is the freeze and can be the start
+   of another chain. So a group v1 handoff is a transfer of present roster
+   authorization. It is not reported as an exclusive transfer of all
+   governance powers, and no profile that gives one is defined.
 
 Vocabulary. **Guild** stays the product word. In the protocol the governed
 actor is a **group** and a shared-key lineage is a **keyspace**. ADR-012's "a

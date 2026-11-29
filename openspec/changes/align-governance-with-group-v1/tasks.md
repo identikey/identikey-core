@@ -11,7 +11,7 @@
 - [x] G2 (advise 2026-11-28, standards fidelity): Distinguish stranded root policy from permanent freeze in Stable collective XID and matching proposal/design/ADR text; preserve valid non-root operations, heads and grants under the existing XID. See reviews/2026-11-28-advise.md. Done 2026-11-28: the paragraph in "Stable collective XID" rewritten, two scenarios added, no verifier rule added; `proposal.md`, `design.md`, and `adr-013-amendment.md` item 2 updated.
 - [ ] Fresh advise after preparation
 
-- [ ] H1 (fresh advise 2026-11-28, contract/security semantics): In Full governance handoff, scope the exit-holder approval prohibition and the retained-exit scenario to the exit credential, preserving separate eligible member-key and historical approvals. See `reviews/2026-11-28-advise-2.md`.
+- [x] H1 (fresh advise 2026-11-28, contract/security semantics): In Full governance handoff, scope the exit-holder approval prohibition and the retained-exit scenario to the exit credential, preserving separate eligible member-key and historical approvals. See `reviews/2026-11-28-advise-2.md`. Done 2026-11-28: "Current exit settlement authority" and the scenario "Owners replaced, exit key kept" are stated of the exit key; the scenario "Current owner also holds the exit key" is added; the same scoping is applied to "Present roster authorization", "Historical receipt authority", three other scenarios, `design.md`, and `adr-013-amendment.md` item 5. No rule disqualifies a person for holding an exit key, and no historical approval is denied. The two non-blocking notes are done in the same commit.
 
 Out of scope, not owed here:
 
@@ -21,5 +21,5 @@ Out of scope, not owed here:
 - Protocol spike H2 and any projection of an XID document for a group XID.
 - Amending ADR-001, ADR-012, `guild-keyspaces`, `pq-state-chain`, or `xid-resolution`.
 - The two stale paths in ADR-013's Status paragraph. A direct fix.
-- The protocol standard's own amendment for finding F6 (§8.7, §9.1, §9.2). Done in identikey-protocol, not here.
+- The protocol standard's own amendment for finding F6. Done in identikey-protocol at `f2e361f`, not here.
 - A group profile that gives an exclusive transfer of control. None is defined.

@@ -5,14 +5,16 @@
 **Rigor:** architecture
 
 **Preparation:** 2026-11-28. Upstream is identikey-protocol
-`docs/standards/identikey-group-v1.md`, last changed by protocol commit
-`086a0e0`, folded there on 2026-11-27 with its change
-`add-governed-groups`. Anchors: that standard's §16 and §16.1; the
+`docs/standards/identikey-group-v1.md`, folded there on 2026-11-27 with
+its change `add-governed-groups` (`086a0e0`) and amended on 2026-11-28
+(`f2e361f`, `b3f8892`, `12dbfef`). This change cites it as it stands at
+`12dbfef`. Anchors: that standard's §16 and §16.1; the
 archived protocol design, sections "Identifier" and "Map to the core
 governance contract"; `openspec/specs/keyspace-governance/spec.md` (blob
 `7164e54`); `docs/ARCHITECTURE.md` ADR-013. Outcome: revision of an
 accepted contract. Revised 2026-11-28 after the advise send-back
-`reviews/2026-11-28-advise.md` (G1, G2), so a fresh advise is owed.
+`reviews/2026-11-28-advise.md` (G1, G2) and again after
+`reviews/2026-11-28-advise-2.md` (H1), so a fresh advise is owed.
 Authority: none. The user's decisions are in the
 protocol change's `steer.md`. They decided the standard. They did not
 activate this change. It alters living commitments, so it stays PENDING
@@ -53,7 +55,8 @@ breaching its own contract.
   handoff is a transfer of present roster authorization and is not
   reported as an exclusive transfer of all governance powers. Replacing
   owners does not replace the exit key. Replacing a key ends its use going
-  forward and leaves its power over the sequences where it was valid. The
+  forward and leaves its power over the sequences where it was valid. Each
+  power is stated of a key and not of the person who holds it. The
   incoming-evidence limits are stated.
 - "Collective control evidence". Under the group profile the evidence is
   the XID, the log from the founding entry, and a head. The group has no
@@ -141,5 +144,5 @@ No new UI because this change edits contract text only, and its outcome reaches 
   `xid-resolution`. `design.md` lists what each says and why it is left.
 - Correcting the two stale paths in ADR-013's Status paragraph. A direct
   fix under `openspec/AGENTS.md`.
-- Any change to identikey-protocol. Finding F6 in `design.md` is being
-  taken up there, in that repo's own amendment of §8.7, §9.1, and §9.2.
+- Any change to identikey-protocol. Finding F6 in `design.md` was taken
+  up there, in that repo's own amendment at `f2e361f`.
