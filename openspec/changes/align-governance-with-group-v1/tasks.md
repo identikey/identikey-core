@@ -29,3 +29,5 @@ Out of scope, not owed here:
 - The two stale paths in ADR-013's Status paragraph. A direct fix.
 - The protocol standard's own amendment for finding F6. Done in identikey-protocol at `f2e361f`, not here.
 - A group profile that gives an exclusive transfer of control. None is defined.
+- [x] Third part of the second check (protocol `1d94d23`, from the standard's own review; pin now `9259729`). Done 2026-11-29: "Full governance handoff" (Historical receipt authority), "Collective control evidence" (the second-check bullet), the Conflict bullet and its scenario, ADR amendment item 5, and the design's summaries name the proposer's key and a consent given with an old key beside the receipt key and the approvals. No other text changed.
+- [ ] Fresh advise after preparation, on the text as revised for the third part of the second check (standard at 9259729).

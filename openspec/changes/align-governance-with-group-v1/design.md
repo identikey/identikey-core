@@ -22,8 +22,13 @@ came from this change's revision or from the verifier's. A third commit,
 check reads the chain of the bundle in hand, so a verifier with no record
 that is given the whole log also ignores an old key's rival; an unreadable
 entry is never a settled entry of the chain; several rivals may extend a
-chain. Section numbers and quotations below are of the standard as it
-stands at `0e3e662`, the revision this change adopts, except where a passage says it records an earlier revision. Its
+chain. A fourth, `1d94d23` with wording at `9ffc89e` and `9259729`,
+came from the review of the standard itself, and it does change a rule:
+the second check gains a third part, so that a replaced key can no longer
+supply a rival's proposer signature or a consent, and the summaries of
+§9 and §9.4 are made conditional on evidence that counts. Section numbers
+and quotations below are of the standard as it stands at `9259729`, the
+revision this change adopts, except where a passage says it records an earlier revision. Its
 §16 maps each of the sixteen requirements in
 `openspec/specs/keyspace-governance/spec.md` to what the standard does,
 and names four that need a core amendment. This change amends those four
@@ -684,7 +689,12 @@ replacement cannot know of it, and is still exposed. Two rules give this.
   when only live approvals are counted: the member is a member in the end
   state, holds the key that signed, and holds the rule's role. The rule's
   role and the number it needs still come from the state before the
-  rival. A rival that fails either part is retired evidence. It is
+  rival. Since `1d94d23` there is a third part, from the standard's own
+  review: the proposer's key must still be a key of the same member in
+  the end state, and a consent to a role gained in a roster entry must be
+  given again counting only added keys and old keys the member still
+  holds. The three parts cover every signature by an old key that the
+  first check required. A rival that fails any part is retired evidence. It is
   ignored, it is not a second settlement record, it does not establish an
   unreadable entry, and nothing is stored for it. A rival whose parent is
   the chain's last settled entry gets no second check, and neither do the
@@ -785,9 +795,13 @@ verifier that verifies the exit entry first follows it, and the
 witness's receipt on the other entry is retired evidence. A verifier that
 is given the witness's entry first follows that one and refuses the
 group's log for the tip. Shown the exit entry as a rival on its own
-chain, it freezes, because the exit key is still in office there and the
-owners' approvals are live. Two exits at one sequence still freeze,
-because an exit leaves the exit key in office. The "Conflict" bullet of
+chain, it freezes when the exit entry passes the second check there: the
+exit key is still in office, enough approvals are live, and the proposer
+still holds its key. When that chain has since changed one of these, the
+exit entry is retired evidence and the verifier carries on (§9.4, as
+reworded at `1d94d23`). Two exits at one sequence still freeze a verifier
+given both in one bundle, because an exit leaves the exit key and the
+roster as they were. The "Conflict" bullet of
 the added requirement carries this: which of two settled entries a
 verifier verified first can decide what the other is to it.
 

@@ -138,12 +138,14 @@ handoff SHALL say which of them have moved.
   last settled entry. It is retired evidence, and is ignored, when the key that
   signed its receipt is not the witness key, or for an exit receipt the exit
   key, that that state names, or when a rule it had to meet is not met by
-  approvals that are still live in that state. And a bundle shows a finding
+  approvals that are still live in that state, or when its proposer no longer
+  holds the key that proposed it, or when a consent it needed was given with a
+  key its member no longer holds. And a bundle shows a finding
   only when its chain has the verifier's stored tip among its settled entries,
   so a bundle whose chain ends before the replacement, or is another chain,
   shows that verifier no finding. To that verifier, then, an entry beside its
-  chain that needs such a key, for its receipt or to meet a rule, is not a
-  second settlement record and freezes nothing, and one that the verifier
+  chain that needs such a key, for its receipt, to meet a rule, as its
+  proposer's key, or for a consent, is not a second settlement record and freezes nothing, and one that the verifier
   cannot read is not established and stops nothing. A chain that leaves the
   verifier's chain before its tip is not accepted, and a head by a replaced
   witness key is never current. An exit key that is still in office does not
@@ -290,8 +292,13 @@ stored tip:
   live approvals are counted. An approval is live for a rule when, in that
   state, its member is a member, holds the key that signed, and holds the
   rule's role. Each rule's role and the number of members it needs are still
-  those of the state before the rival. A rival that fails either part is
-  retired evidence and SHALL be ignored: it is not a second settlement record,
+  those of the state before the rival. The other signatures by old keys that the rival needed SHALL
+  still be held in that state: the key of the member that proposed it SHALL
+  still be a key of that member, and where the rival is a roster entry that
+  gives a member a role, that member's consent SHALL be given again counting
+  only a key the rival adds to the member and an old key the member still
+  holds. A signature the rival did not need does not retire it. A rival that fails
+  any of the three parts is retired evidence and SHALL be ignored: it is not a second settlement record,
   it does not establish an unreadable entry, the bundle is not rejected for it,
   and nothing is stored for it. A rival whose parent is the chain's last settled entry
   gets no second check, and neither do the entries of the chain.
@@ -524,7 +531,7 @@ here.
 
 - GIVEN a settled group entry at one sequence and an approved sibling there that was never settled
 - WHEN a key admissible for the sibling signs a receipt for it dated before its expiry
-- THEN a verifier that is given both settled entries in one bundle whose chain reaches its stored record, and verifies them in one call, reports a conflict and freezes at the predecessor, unless one of them, carried as a rival, is retired evidence to it because the bundle's chain has since replaced the key that signed its receipt or left too few of its approvals live, and a verifier that is shown them only in separate bundles does not freeze and keeps to the chain of its tip
+- THEN a verifier that is given both settled entries in one bundle whose chain reaches its stored record, and verifies them in one call, reports a conflict and freezes at the predecessor, unless one of them, carried as a rival, is retired evidence to it because the bundle's chain has since replaced the key that signed its receipt, left too few of its approvals live, or left its proposer without the key that proposed it, and a verifier that is shown them only in separate bundles does not freeze and keeps to the chain of its tip
 
 #### Scenario: Handoff in two entries
 
@@ -721,8 +728,8 @@ as written, and nothing here loosens them.
   record as "Collective control evidence" says (standard §9.3, §14.1). A rival
   that is retired evidence to the verifier SHALL NOT count as one of them, and
   that includes the second record of a real equivocation once the verifier's
-  chain has replaced the witness that settled it or left too few of its
-  approvals live (standard §9.2, §9.3). The verifier's stored tip is an entry
+  chain has replaced the witness that settled it, left too few of its
+  approvals live, or re-keyed or dropped its proposer (standard §9.2, §9.3). The verifier's stored tip is an entry
   hash and SHALL NOT count as one of them. A verifier that is shown the two records only in
   separate bundles does not freeze: it keeps to the chain of its tip and
   refuses the other. Where those requirements say "in either order", the order
