@@ -11,6 +11,8 @@
 - [x] G2 (advise 2026-11-28, standards fidelity): Distinguish stranded root policy from permanent freeze in Stable collective XID and matching proposal/design/ADR text; preserve valid non-root operations, heads and grants under the existing XID. See reviews/2026-11-28-advise.md. Done 2026-11-28: the paragraph in "Stable collective XID" rewritten, two scenarios added, no verifier rule added; `proposal.md`, `design.md`, and `adr-013-amendment.md` item 2 updated.
 - [ ] Fresh advise after preparation
 
+- [ ] H1 (fresh advise 2026-11-28, contract/security semantics): In Full governance handoff, scope the exit-holder approval prohibition and the retained-exit scenario to the exit credential, preserving separate eligible member-key and historical approvals. See `reviews/2026-11-28-advise-2.md`.
+
 Out of scope, not owed here:
 
 - A group verifier, a registrar, routes, a CLI, and the approval ceremony in core.
