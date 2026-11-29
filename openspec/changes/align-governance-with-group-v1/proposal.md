@@ -11,7 +11,9 @@
 archived protocol design, sections "Identifier" and "Map to the core
 governance contract"; `openspec/specs/keyspace-governance/spec.md` (blob
 `7164e54`); `docs/ARCHITECTURE.md` ADR-013. Outcome: revision of an
-accepted contract. Authority: none. The user's decisions are in the
+accepted contract. Revised 2026-11-28 after the advise send-back
+`reviews/2026-11-28-advise.md` (G1, G2), so a fresh advise is owed.
+Authority: none. The user's decisions are in the
 protocol change's `steer.md`. They decided the standard. They did not
 activate this change. It alters living commitments, so it stays PENDING
 until the user has read it.
@@ -33,13 +35,26 @@ breaching its own contract.
 
 ## What
 
-- Capability `keyspace-governance`. Four requirements are modified. One
-  is added as the author's proposal, awaiting the user's word (decision
-  D1 in `design.md`). None is removed.
+- Capability `keyspace-governance`. Five requirements are modified. The
+  fifth, "Full governance handoff", is the author's proposal on the
+  reviewer's recommendation, awaiting the user's word (decision D4 in
+  `design.md`). One requirement is added, also as the author's proposal
+  awaiting the user's word (D1). None is removed.
 - "Stable collective XID". Under the group profile the XID is the hash of
   the founding entry and no inception key exists. Group v1 binds no
-  keyspace. The binding rules stay for a later profile. The XID does not
-  survive a freeze or a root rule that can no longer be met.
+  keyspace. The binding rules stay for a later profile. A verified
+  conflict freezes a group for good. A `policy` rule that can no longer be
+  met is not a freeze: the root cannot be recovered, and the last state,
+  live grants, heads, and every rule that can still be met carry on under
+  the same XID.
+- **Proposed by the author on the reviewer's recommendation, not yet
+  confirmed by the user (D4).** "Full governance handoff". The living
+  block stays whole for every other profile. Under the group profile a
+  handoff is a transfer of present roster authorization and is not
+  reported as an exclusive transfer of all governance powers. Replacing
+  owners does not replace the exit key. Replacing a key ends its use going
+  forward and leaves its power over the sequences where it was valid. The
+  incoming-evidence limits are stated.
 - "Collective control evidence". Under the group profile the evidence is
   the XID, the log from the founding entry, and a head. The group has no
   signing key and no document, so nobody holds Sign, Auth, Elect,
@@ -48,7 +63,7 @@ breaching its own contract.
 - "Handoff phases are independently abortable". A profile with no secret
   and no control key may run the four phases in a restricted form, one
   entry per handoff. That form has no abort, and expiry holds only
-  against an honest witness. The full machine stays for any profile with
+  against an honest witness. It reports no exclusive transfer of control. The full machine stays for any profile with
   a secret or a control key.
 - "Freshness witness for new authority". The existing rule stays in full.
   Durable actions join it. A group head is not an admissible freshness
@@ -58,11 +73,11 @@ breaching its own contract.
   requirement, "The governed actor may be a group". It is added because
   the living spec governs "a governance-capable keyspace" and the standard
   governs a group that is not a keyspace. The standard's map does not name
-  this. Without it, twelve requirements that this change leaves alone
-  cannot be met by a group as written: "Exact transition authorization"
+  this. Without it, the eleven requirements that this change leaves alone
+  cannot all be met by a group as written: "Exact transition authorization"
   asks an approval to bind a keyspace that does not exist, and "Adapter
   evidence is one transition" would reject every v1 group at founding for
-  stating no maximum. Rewording each of the twelve was the alternative.
+  stating no maximum. Rewording each of them was the alternative.
   One requirement that says how they read for a group is smaller and
   erases nothing. It also says "Version cut rejects legacy administering"
   keeps its own subject, and that a clause a group never triggers is not
@@ -78,24 +93,26 @@ breaching its own contract.
 - `design.md` records, for each amended requirement, what the old text
   committed to and what the new text commits to. It also records a check
   of the standard's reading of all sixteen core requirements, a reading
-  of the twelve unamended requirements with a group as their subject, and
-  six decisions for the user.
+  of the requirements outside the standard's four with a group as their
+  subject, and six decisions for the user.
 
 ## Impact
 
 - Capabilities: MODIFIED `keyspace-governance` ("Stable collective XID",
-  "Collective control evidence", "Handoff phases are independently
-  abortable", "Freshness witness for new authority"). ADDED "The governed
-  actor may be a group", as the author's proposal for decision D1, which
-  the user has not confirmed. Nothing is REMOVED. The spec's opening
-  paragraph is replaced at fold, under the same decision.
+  "Full governance handoff", "Collective control evidence", "Handoff
+  phases are independently abortable", "Freshness witness for new
+  authority"). "Full governance handoff" is the author's proposal for
+  decision D4. ADDED "The governed actor may be a group", the author's
+  proposal for decision D1. The user has confirmed neither. Nothing is
+  REMOVED. The spec's opening paragraph is replaced at fold, under D1.
 - ADRs: will amend `docs/ARCHITECTURE.md` ADR-013, by addition. The
   decision in its item 1 stands. The construction behind it changes.
 - No wire, code, route, schema, or dependency changes. `guild-keyspaces`
   and the v1 keyspace wire are untouched.
 - What core promises less of after this change: a guild no longer has to
-  be bound to a keyspace, the group profile has no abort, and a grant can
-  be honored for a bounded time after the entry that ends it.
+  be bound to a keyspace, the group profile has no abort, a group handoff
+  is not an exclusive transfer of control, and a grant can be honored for
+  a bounded time after the entry that ends it.
 
 ## User journey & surfaces
 
@@ -103,13 +120,12 @@ No new UI because this change edits contract text only, and its outcome reaches 
 
 ## Out of scope
 
-- Rewording each of the twelve requirements this change does not amend.
+- Rewording each of the eleven requirements this change does not amend.
   The added requirement says how they read for a group instead. If the
   user declines it (D1), the subject problem goes to a follow-up change,
   which no bead tracks yet.
-- Amending "Full governance handoff". The added requirement does not
-  reach it. Findings F2 and decision D4 in `design.md` leave it to the
-  reviewer.
+- A group profile that gives an exclusive transfer of control. None is
+  defined. It would need its own protocol work.
 - Renaming the capability `keyspace-governance`.
 - A group verifier in core, a registrar, HTTP routes, the `ikey group`
   CLI, and the approval ceremony. Listed as out of scope in the protocol
@@ -125,5 +141,5 @@ No new UI because this change edits contract text only, and its outcome reaches 
   `xid-resolution`. `design.md` lists what each says and why it is left.
 - Correcting the two stale paths in ADR-013's Status paragraph. A direct
   fix under `openspec/AGENTS.md`.
-- Any change to identikey-protocol. Finding F6 in `design.md` is for that
-  repo's attention.
+- Any change to identikey-protocol. Finding F6 in `design.md` is being
+  taken up there, in that repo's own amendment of §8.7, §9.1, and §9.2.

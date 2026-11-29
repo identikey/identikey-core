@@ -35,7 +35,7 @@ folded its change `add-governed-groups` on 2026-11-27, which accepted
 `docs/standards/identikey-group-v1.md`. It is the first wire for the collective
 identity this ADR describes. It keeps the three facts
 this ADR separates: approval, settlement, and freshness. Unknown mechanisms
-still fail closed, and nothing falls back to a single admin. Four points of
+still fail closed, and nothing falls back to a single admin. Five points of
 this ADR change or narrow. The rest stands.
 
 1. **Decision 1, the construction.** The decision stands: a guild XID is a
@@ -59,9 +59,13 @@ this ADR change or narrow. The rest stands.
    profile. Until one exists, no keyspace is controlled by a group, and "a
    governance handoff may replace the bound keyspace successor" has no case to
    apply to. ADR-012 is unchanged: a v1 keyspace is governed by its roster
-   admins. The XID is stable across roster, rule, key, and witness changes. It
-   does not survive a freeze or a `policy` rule that can no longer be met. The
-   members then found a new group under a new XID.
+   admins. The XID is stable across roster, rule, key, and witness changes.
+   Two things limit what a group can do under it, and they differ. A verified
+   conflict freezes the group for good, and nothing new is authorized. A
+   `policy` rule that can no longer be met is not a freeze: the root cannot be
+   recovered, and the last state, live grants, heads, and every rule that can
+   still be met carry on under the same XID. In either case the members may
+   found a new group, which is a new XID.
 
 3. **Decision 4 and freshness.** Decision 4 is unchanged for secret release,
    and group v1 releases no secret. The standard adds a weaker thing this ADR
@@ -84,6 +88,22 @@ this ADR change or narrow. The rest stands.
    the founding entry, and a head. Group v1 has no identity document, no
    binding proof, and no group signing key.
 
+5. **Handoff, and "a retained key … does not redefine the collective".** For
+   group v1 that clause holds in one sense only. A removed holder's key cannot
+   approve any entry after the state that removed it. Two other powers do not
+   move with the roster. The exit key is a whole private key, and replacing
+   owners does not replace it: whoever holds the key the current policy names
+   can settle a witness-only replacement the current `policy` rule approved.
+   And replacing a key ends its use going forward, not its power over the
+   sequences where it was valid. The holders of keys that met a rule at a past
+   sequence, with the witness key of that time, can still make a second
+   settled entry there, which freezes the group for a verifier that sees both,
+   or another chain from there, which a verifier on first contact accepts. An
+   old exit key can settle only a witness-only replacement there. So a group
+   v1 handoff is a transfer of present roster authorization. It is not
+   reported as an exclusive transfer of all governance powers, and no profile
+   that gives one is defined.
+
 Vocabulary. **Guild** stays the product word. In the protocol the governed
 actor is a **group** and a shared-key lineage is a **keyspace**. ADR-012's "a
 guild is a keyspace" names the shared-key half and still holds for v1
@@ -97,8 +117,8 @@ consume record for a durable binding; and whether an XID document can be
 projected for an XID that has no inception key (protocol spike H2, not run).
 
 The living requirements amended with this ADR are "Stable collective XID",
-"Collective control evidence", "Handoff phases are independently abortable",
-and "Freshness witness for new authority" in
+"Full governance handoff", "Collective control evidence", "Handoff phases are
+independently abortable", and "Freshness witness for new authority" in
 `openspec/specs/keyspace-governance/spec.md`.
 ```
 

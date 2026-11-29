@@ -18,10 +18,18 @@ whoever signed it. The founding entry's log content hash SHALL NOT be used as a
 public identifier or as a keyspace ID. Roster, role, rule, member-key, exit-key,
 and witness changes SHALL NOT move the XID.
 
-The XID is stable while governance continues, and no longer. A group that is
-frozen, or whose `policy` rule can no longer be met, cannot be governed again
-under that XID (standard §9.3, §8.7). A successor group SHALL be a different
-XID. This contract SHALL NOT assert that the successor is the same collective.
+Two things limit what a group can do under its XID, and they differ. A verified
+conflict freezes the group for good: a verifier that holds it SHALL authorize
+nothing new for that XID, and no grant is live (standard §9.3). A `policy` rule
+that can no longer be met is not a freeze. Nothing bypasses or lowers that rule,
+so the root cannot be recovered, and what only the `policy` rule can change
+stays as it is. The last state stands under the same XID, a standing grant runs
+to its expiry, a head can still be signed, and an entry under any rule that can
+still be met is still valid (standard §8.7). A verifier SHALL NOT treat a group
+as frozen, and SHALL NOT reject an entry or a grant, because holders are
+believed to have lost keys. In either case the members may found a new group. A
+successor group SHALL be a different XID, and this contract SHALL NOT assert
+that the successor is the same collective.
 
 A group is not a keyspace, and group membership SHALL NOT be keyspace
 membership. `identikey-group-v1` binds no keyspace. Until a profile defines a
@@ -58,6 +66,110 @@ and is not defined here.
 - WHEN its members found a new group
 - THEN the new group has a different XID, and nothing in this contract carries the old XID's standing to the new one.
 
+#### Scenario: Stranded root, other rules still met
+- GIVEN a group whose `policy` rule is `2 of owner`, whose owners have lost their keys, and whose `revoke` rule is `1 of admin` with an admin who still holds a key
+- WHEN the admin signs a revocation, the witness settles it, and a relying party checks a different standing grant against a fresh head
+- THEN the revocation is effective under the same XID, the other grant is still live, and no verifier reports a freeze.
+
+#### Scenario: Stranded root cannot be recovered
+- GIVEN that same group
+- WHEN the admins, the witness, or the exit key holder try to re-key an owner or lower the `policy` rule
+- THEN no such entry is approved, the `policy` rule stays as it is, and the members who want a working root found a new group under a new XID.
+
+### Requirement: Full governance handoff
+<!-- base: 7164e54db5561b37fb9101b7a0ee6e54a573d039 openspec/specs/keyspace-governance/spec.md -->
+
+A replacement policy SHALL be authorized by the effective outgoing policy, with
+required incoming-control evidence. A handoff SHALL declare its activation boundary
+and required identity/key changes. After activation, outgoing founder powers SHALL
+end except roles explicitly granted by the incoming policy. Retained full private
+keys SHALL be retired through verifiable key rotation where exclusive control changes.
+
+Under `identikey-group-v1` this requirement is narrowed, and the narrowing
+applies to no other profile. A group handoff SHALL NOT be reported as an
+exclusive transfer of all governance powers, and the removal of the outgoing
+roster holders SHALL NOT be reported as more than a transfer of present roster
+authorization. A profile that gives exclusive control SHALL be specified
+separately, and none is defined.
+
+Incoming-control evidence under the group profile is what "Handoff phases are
+independently abortable" lists and no more: every key a roster entry adds signs
+that entry, and a member who gains a role in a roster entry signs it (standard
+§8.5). A member key proved possession when it was added. That is not proof that
+its holder can act, or consents, when a later policy entry gives its role a
+power. A new witness key and a new exit key sign nothing. A group handoff SHALL
+NOT be described as showing that the incoming holders, the incoming witness, or
+the incoming exit key can act.
+
+A group handoff concerns three powers. They move separately, and a report of a
+handoff SHALL say which of them have moved.
+
+- **Present roster authorization.** Once the entry that removes the outgoing
+  holders has settled, their keys SHALL NOT count as approvals on any entry
+  after that state. This is the only power that replacing owners or roles moves.
+- **Current exit settlement authority.** The exit key is a whole private key.
+  Replacing owners or roles does not replace it and is not required to. Whoever
+  holds the exit key the current policy names can settle a witness-only
+  replacement that the current `policy` rule approved, whether or not that
+  person is still on the roster (standard §9.4). That holder cannot approve
+  anything. This authority moves only when a settled policy entry names a
+  different exit key, and then only for later entries. The log does not show
+  who holds a key.
+- **Historical receipt authority.** Replacing a key ends its use going forward.
+  It does not end its power over the sequences where it was valid. An entry at
+  a past sequence is judged under the roster, the witness key, and the exit key
+  of the state before it, whenever it is made. The holders of keys that met a
+  rule there, with the witness key of that time, can still produce a second
+  settled entry at that sequence, which freezes the group for a verifier that
+  sees both; an established entry there that a verifier cannot read, which
+  stops that verifier; or another chain from that sequence with a fresh head,
+  which a verifier on first contact accepts. The exit key of that time can
+  settle there only a witness-only replacement that the `policy` rule of that
+  time approved, and with the keys that met that rule it needs no witness to do
+  so. No rotation erases this authority.
+
+Under the group profile, "retired through verifiable key rotation" SHALL mean
+this and no more: a member key is retired from approving later entries by the
+settled entry that removes it, and a witness key or an exit key is retired from
+settling later entries by the settled policy entry that replaces it. The
+scenario "Founder becomes an ordinary member" holds under the group profile for
+present roster authorization only.
+
+#### Scenario: Founder becomes an ordinary member
+- GIVEN a founder who previously governed alone
+- WHEN a completed handoff installs quorum governance without a founder override
+- THEN the founder cannot administer or control the guild identity alone.
+
+#### Scenario: Partial handoff
+- GIVEN a handoff whose required identity rotation or finality evidence is missing
+- WHEN its approvals are collected
+- THEN the system reports it pending rather than claiming exclusive control transferred.
+
+#### Scenario: Owners replaced, exit key kept
+- GIVEN a group whose owners were all replaced by settled roster entries, and whose policy still names an exit key that a former owner holds
+- WHEN the current owners approve a witness-only replacement and the witness refuses to settle it
+- THEN the former owner can settle it with an exit receipt and can approve nothing, and the handoff is reported as a transfer of present roster authorization and not of exit authority
+
+#### Scenario: Exit key replaced
+- GIVEN a settled policy entry at sequence 12 that names a new exit key
+- WHEN the old exit key signs a receipt for a witness-only replacement at sequence 13 or later
+- THEN that receipt is not a settlement record, and the old key is still admissible for a witness-only replacement at sequence 12 or earlier
+
+#### Scenario: Past quorum signs at an old sequence
+- GIVEN owners who met the `policy` rule in the state at sequence 4 and were dropped at sequence 9, and the witness key that was in office at sequence 4
+- WHEN they sign and settle a second policy entry whose parent is the entry at sequence 4
+- THEN a verifier that holds both entries at sequence 5 reports a conflict and freezes at sequence 4, a verifier on first contact that is shown only their chain with a fresh head accepts it, and their signatures on an entry after sequence 9 are not approvals
+
+#### Scenario: Founder who governed alone, under the group profile
+- GIVEN a group founded by one owner who holds the founding exit key, and a later settled handoff to three other owners that drops the founder
+- WHEN the founder signs a witness-only replacement whose parent is the founding entry and settles it with the founding exit key
+- THEN a verifier that holds the group's chain and is shown that entry reports a conflict at sequence 1, the founder can approve nothing on the current state, and this contract does not report the handoff as exclusive
+
+#### Scenario: Policy gives a role the root without its holders signing
+- GIVEN a settled policy entry that makes `auditor` the role of the `policy` rule, signed by none of the auditors
+- WHEN the handoff is reported
+- THEN the report does not say that the auditors can act or have consented
+
 ### Requirement: Collective control evidence
 <!-- base: 7164e54db5561b37fb9101b7a0ee6e54a573d039 openspec/specs/keyspace-governance/spec.md -->
 
@@ -91,8 +203,10 @@ The witness, including one the group has since replaced, can sign a fresh head
 over an earlier entry. A verifier on first contact, or restored from an older
 record, that is shown only that prefix accepts it, and this contract SHALL NOT
 claim that such a verifier can detect a later revocation, policy change, or
-witness replacement. Fetching from more than one source reduces the exposure and
-does not remove it. The anchor that would remove it is reserved in the standard
+witness replacement. Keys that were valid at a past sequence keep the power over
+that sequence that "Full governance handoff" describes, and it includes another
+chain from that sequence which such a verifier accepts. Fetching from more than
+one source reduces the exposure and does not remove it. The anchor that would remove it is reserved in the standard
 (`mech.anchor` is `none`, §9.5) and is open: no store, trust rule, or bytes are
 defined.
 
@@ -182,8 +296,10 @@ settlement record SHALL be pending and SHALL leave the predecessor state in
 force. A further signature SHALL count only on the same entry, and an entry
 that names a different successor SHALL be a different entry. A change that
 takes several entries is several handoffs. Each settled entry is effective by
-itself, and exclusive control SHALL NOT be reported as transferred until the
-entry that removes the outgoing holders has settled.
+itself, and a transfer of present roster authorization SHALL NOT be reported
+until the entry that removes the outgoing holders has settled. That is all such
+an entry moves. Under the group profile no handoff SHALL be reported as an
+exclusive transfer of control, for the reasons "Full governance handoff" gives.
 
 In the restricted form, authorize carries this incoming evidence and no more:
 every key an entry adds signs that entry, and a member who gains a role in a
@@ -251,7 +367,7 @@ here.
 
 - GIVEN a handoff that adds the incoming owners in one roster entry and drops the outgoing owners in a later one
 - WHEN only the first has settled
-- THEN both sets of owners hold the role, and exclusive control is not reported as transferred
+- THEN both sets of owners hold the role, and no transfer of roster authorization is reported
 
 #### Scenario: New witness that never answers
 

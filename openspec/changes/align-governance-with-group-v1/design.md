@@ -11,9 +11,16 @@ of the sixteen requirements in
 `openspec/specs/keyspace-governance/spec.md` to what the standard does,
 and names four that need a core amendment. This change amends those four
 and proposes the matching amendment to ADR-013. It also adds one
-requirement, "The governed actor may be a group". That addition is the
-author's proposal for decision D1. The user has not confirmed it. It
-changes no wire, no code, and no other living spec.
+requirement, "The governed actor may be a group", and amends a fifth,
+"Full governance handoff". Both are the author's proposals, for decisions
+D1 and D4. The user has confirmed neither. It changes no wire, no code,
+and no other living spec.
+
+The architecture review of 2026-11-28 (`reviews/2026-11-28-advise.md`,
+reader `astra-arch-review`) sent this change back with two required
+changes. G1: "Full governance handoff" cannot stand unamended. G2: a
+`policy` rule that cannot be met is not a freeze. Both are carried out
+below, and a fresh advise is owed.
 
 The user's decisions behind the standard are in identikey-protocol
 `openspec/changes/archive/2026-11-27-add-governed-groups/steer.md`. The
@@ -58,13 +65,72 @@ allows a group with no keyspace, because that is all the standard defines.
 
 Limits the new text states:
 
-- The XID does not survive a freeze (§9.3) or a `policy` rule that can no
-  longer be met (§8.7). The old sentence "governance handoff SHALL preserve
-  the guild XID" still holds for every change that settles. It never
-  covered a group that cannot change again, and the new text says so.
+- Two things limit what a group can do under its XID, and the text keeps
+  them apart (G2). A verified conflict is a permanent freeze: nothing new
+  is authorized and no grant is live (§9.3). A `policy` rule that can no
+  longer be met is not a freeze. The root cannot be recovered, because
+  nothing bypasses a rule. The last state, standing grants, heads, and
+  every rule that can still be met carry on under the same XID (§8.7).
+  The first draft of this change said such a group "cannot be governed
+  again under that XID". That went past §8.7 and is removed.
+- The text adds no verifier rule for a stranded root. A verifier cannot
+  see a lost key, and it rejects nothing the standard accepts.
+- In either case the members may found a new group, which is a new XID.
+  The contract asserts no continuity between the two.
 - No keyspace is treated as controlled by a group, and a matching roster
   is not a binding.
 - How a keyspace v1 log comes under a group, and its version cut, is open.
+
+## Full governance handoff
+
+Amended on the reviewer's recommendation (G1). It is the author's
+proposal for decision D4, and the user has not confirmed it.
+
+Before. A replacement policy is authorized by the outgoing policy "with
+required incoming-control evidence". After activation, outgoing founder
+powers end. "Retained full private keys SHALL be retired through
+verifiable key rotation where exclusive control changes."
+
+Now. That paragraph and both scenarios stay whole, and they are still the
+rule for every other profile. For the group profile the requirement is
+narrowed in three ways.
+
+- **The promise.** A group handoff is not reported as an exclusive
+  transfer of all governance powers. Removing the outgoing roster holders
+  is reported as a transfer of present roster authorization and no more.
+  No profile that gives exclusive control is defined.
+- **Incoming evidence.** It is what the phase requirement lists: added
+  keys sign, and a member who gains a role in a roster entry signs (§8.5).
+  A key proved possession when it was added, which is not proof that its
+  holder can act when a later policy entry gives its role a power. A new
+  witness key or exit key signs nothing. The reviewer accepted that
+  "required" can mean what the profile requires, so this half is stated
+  and not strengthened.
+- **Three powers.** Present roster authorization moves when the removing
+  entry settles. Current exit settlement authority does not move with the
+  roster: the exit key is a whole private key, the standard does not
+  require a new one when owners change, and whoever holds it can settle a
+  witness-only replacement that the current `policy` rule approved
+  (§9.4). Historical receipt authority never moves. Replacing a key ends
+  its use going forward and leaves its power over the sequences where it
+  was valid.
+
+"Retired through verifiable key rotation" is given its group meaning: a
+member key is retired from approving later entries, and a witness key or
+exit key from settling later entries. The scenario "Founder becomes an
+ordinary member" is kept as written, and the text says it holds under the
+group profile for present roster authorization only. The new scenario
+"Founder who governed alone, under the group profile" shows why: a sole
+founder who kept the founding exit key can still settle a witness-only
+replacement on top of the founding entry.
+
+One sentence in the amended text is my own reading of §9.4 and is not
+stated in the standard or the review: an old exit key, with the keys that
+met the `policy` rule of that time, "needs no witness" to settle a
+witness-only replacement at that sequence. §9.4 asks for the `policy`
+rule and the prior policy's exit key and for nothing from the witness.
+The replacement names a witness of the signers' choosing, so the same
+people can then continue that chain and sign heads over it.
 
 ## Collective control evidence
 
@@ -94,6 +160,8 @@ Limits the new text states:
   replaced, can sign a fresh head over an old prefix (§9.1, §9.2). A
   verifier on first contact, or restored from an old record, accepts it.
   The text forbids the contract from claiming otherwise.
+- Keys that were valid at a past sequence keep their power there, and the
+  text points at "Full governance handoff" for it.
 - The anchor is reserved and undefined (§9.5). It is named as open.
 - An XID document is not evidence of control of a group XID. Whether one
   can be projected at all is open. This change does not depend on the
@@ -125,8 +193,11 @@ new text does:
   approved, unsettled entry is dead.
 - **Several entries are several handoffs.** Replacing owners can take a
   roster entry that adds and a later one that drops. Each is effective
-  when it settles. The new text forbids reporting exclusive control until
-  the entry that removes the outgoing holders has settled.
+  when it settles. The new text forbids reporting a transfer of present
+  roster authorization until the entry that removes the outgoing holders
+  has settled, and says that is all such an entry moves. An earlier draft
+  said "exclusive control" here. Under the group profile no handoff is
+  reported as exclusive (G1).
 - **Incoming evidence is narrow.** Added keys sign, and a member who gains
   a role in a roster entry signs (§8.5). A policy entry that makes a role
   governing asks its holders for nothing, and a new witness key or exit
@@ -209,10 +280,10 @@ Each row of the §16 map was read against the living requirement text.
 |---|---|---|
 | Explicit selectable governance | Implemented | Holds, if "a governance-capable keyspace" is read as the group. See F1. |
 | Exact transition authorization | Implemented | Holds except for "keyspace", which a group signature cannot bind because there is none. See F1. The protocol domain is bound by the `kind` inside the signed content, not by a label on the member signature. |
-| Full governance handoff | Implemented for roster and policy | Generous. See F2. |
+| Full governance handoff | Implemented for roster and policy | Does not hold as an unqualified whole. Amended as a fifth requirement. See F2 and F6. |
 | Optional predeclared recovery | Restricted | Holds. |
 | Conflict and settlement semantics | Implemented | Holds. The standard's freeze is permanent, which the core text allows. |
-| Stable collective XID | Core amendment | Holds. The map does not say that a freeze or a stranded root ends the XID. Stated in the amended text. |
+| Stable collective XID | Core amendment | Holds. The amended text keeps a permanent freeze (§9.3) apart from a root that cannot be recovered (§8.7). |
 | Governed collective action and identity control | Restricted to delegation | Holds. See F5 on handoff treatment of grants. |
 | Registry authority is independent of discovery | No Registry | Holds. |
 | Version cut rejects legacy administering | Deferred | Holds. Stays open. |
@@ -250,14 +321,15 @@ and the subject problem goes to a follow-up change.
 
 The draft that stood here said the unamended requirements "apply to the
 group's log and policy". That sentence was reread against each of the
-twelve. It is wrong for one, not enough for three, and it does nothing for
+twelve requirements outside the standard's four. One of the twelve,
+"Full governance handoff", has since been amended in its own right (G1). It is wrong for one, not enough for three, and it does nothing for
 one. The added requirement is written from this table.
 
 | Unamended requirement | Read with the group as subject | What the added requirement says |
 |---|---|---|
 | Explicit selectable governance | Works. The founding policy declares the mechanisms, and `release` is declared as `none`. | "Subject": genesis and bootstrap mean the founding entry. |
 | Exact transition authorization | Not enough. "Keyspace" has no referent, and a founding entry does not carry its own XID. | "Keyspace in an approval": met by the group XID while no keyspace is bound. Founding binds the XID by derivation. The policy is bound through the parent. A later bound keyspace is bound again. |
-| Full governance handoff | The subject is already the guild. The subject fix does nothing for it. See F2. | Nothing. Not resolved here. |
+| Full governance handoff | The subject is already the guild. The subject fix does nothing for it. See F2. | Nothing. It is amended as its own requirement (G1), so eleven requirements are left unamended. |
 | Optional predeclared recovery | Works as written. The subject is the guild. | Nothing needed. The exit key is named under "Mechanism classes". |
 | Conflict and settlement semantics | Works as written. | Nothing needed. |
 | Governed collective action and identity control | Works, with most of it not triggered: no signing or identity mechanism is declared. "Membership" is ambiguous once a group and a keyspace each have a roster. | "What a group does not have" and "Membership". |
@@ -286,8 +358,9 @@ The reviewer should rule on each.
 Where the subject fix does not work cleanly:
 
 - **Full governance handoff.** Its subject was never the keyspace, so the
-  fix does not reach it. F2 stands, and so does the exit-key point added
-  to F2 below. The added requirement is silent on both by design.
+  fix does not reach it. The reviewer ruled that it cannot stand
+  unamended (G1). It is now a fifth modified requirement, and the added
+  requirement stays silent on it.
 - **Version cut rejects legacy administering.** It cannot be made true for
   a group by reading its subject as the group. The added requirement
   excludes it. How a keyspace comes under a group stays open.
@@ -328,30 +401,28 @@ for a durable binding, and an XID document for a group XID.
 The capability keeps its name, `keyspace-governance`. Renaming it is not
 proposed.
 
-**F2. "Full governance handoff" asks for incoming-control evidence, and a
-policy entry carries none.** The requirement says a replacement policy is
+**F2. "Full governance handoff" does not hold for a group as an unqualified
+whole.** Settled by the review as G1, and amended.
+
+Two points. First, the requirement says a replacement policy is
 authorized "with required incoming-control evidence", and the accepted
 design says "incoming authority demonstrates usable control". Under the
 standard, keys prove possession when they are added (§8.5). A
 `group.policy` entry that hands the root to another role asks nothing of
 that role's holders at the time, and a new witness key or exit key never
-signs. The map says "Implemented for roster and policy". It is
-implemented with a restriction. The amended "Handoff phases" text states
-the restriction. "Full governance handoff" itself is not amended here.
-See D4.
+signs. The reviewer accepted that "required" can mean what the profile
+requires. The amended text states the limit.
 
-A second point for the same ruling, found while rereading the twelve. The
-requirement ends "Retained full private keys SHALL be retired through
-verifiable key rotation where exclusive control changes." The map answers
-"No group key exists, so no key is retired." The exit key is a whole
-private key held by the owners (§9.4). When the owners change, the
-standard does not require a new exit key. It says a person who has left
-and still holds it "can settle only a witness replacement that the
-`policy` rule approved". That is a narrow power, and with F6 it includes
-a freeze. Whether the exit key is a "retained full private key" in the
-sense of this requirement is for the reviewer. If it is, the standard
-does not meet the sentence, and reading the subject as the group does not
-help.
+Second, the requirement ends "Retained full private keys SHALL be retired
+through verifiable key rotation where exclusive control changes." The map
+answers "No group key exists, so no key is retired." The exit key is a
+whole private key held by the owners (§9.4). When the owners change, the
+standard does not require a new exit key. The reviewer ruled that the
+exit key is a full private key with an operative settlement power, that
+"no group key exists" does not discharge the sentence, and that a note
+elsewhere is not enough. The amended requirement narrows the group
+handoff promise and separates three powers. See "Full governance handoff"
+above.
 
 **F3. No abort.** Covered under "Handoff phases" above. The standard's map
 omits that expiry does not bind a dishonest witness, though §9.1 says it.
@@ -371,19 +442,36 @@ They can revoke by digest or void all with a policy entry. No core text
 is contradicted. It is a difference from the accepted design that a
 reader should know.
 
-**F6. A replaced witness or exit key keeps a power over old sequences.**
-This is my reading of §9 with §13 and is not stated in §9.2. The
-admissible key for an entry is the witness key of the policy before that
-entry, and a rival is checked "against the state at that sequence's
-predecessor". So a key that was admissible at an old sequence can still
-sign a receipt for an approved sibling that was never settled there. A
-verifier that sees it reports a conflict at that old sequence and freezes
-there. §9.2 says a retired witness "keeps one power", the stale head. If
-this reading is right, it keeps a second. It matches core "Conflict and
-settlement semantics", which freezes on two records, so no core
-requirement is contradicted. It is reported for the protocol's attention.
-The amended scenario "Late receipt on an abandoned sibling" is written to
-be true under either reading.
+**F6. Replacing a key ends its use going forward, not its power over the
+sequences where it was valid.** Confirmed by the review, ruling (e), and
+by a separate code review of the protocol's verifier, and wider than
+first stated here.
+
+A receipt is checked under the witness key of the policy before the
+entry, and a rule under the roster before the entry, whenever the entry
+is made (§9, §13, §15). So the first draft's case, a late receipt on a
+sibling that was approved long ago, is one case of three. The holders of
+keys that met a rule at a past sequence, with the witness key of that
+time, can later make:
+
+- a second settled entry at that sequence, which is a conflict and a
+  permanent freeze for a verifier that sees both;
+- an established entry there that a verifier cannot read, which that
+  verifier stores as unsupported;
+- another chain from that sequence with a fresh head, which a verifier
+  on first contact accepts.
+
+An old exit key can do the first, and only for a witness-only
+replacement. §9.2 says a retired witness "keeps one power". It keeps
+more. The protocol standard is being amended in its own repository to
+say so (§8.7, §9.1, §9.2). This change does not edit it.
+
+No core requirement is contradicted: "Conflict and settlement semantics"
+already freezes on two records. The consequence for core is in what a
+handoff may be called. "Full governance handoff" now names this
+historical receipt authority and says no rotation erases it. "Collective
+control evidence" points at it. The scenario "Late receipt on an
+abandoned sibling" in "Handoff phases" stays, as the narrow case.
 
 ## Other living specs and code
 
@@ -435,7 +523,7 @@ its own.
 
 ## Decisions for the user
 
-**D1. The subject of the twelve requirements this change leaves alone.**
+**D1. The subject of the requirements outside the standard's four.**
 Add one requirement that says how they read for a group, reword each
 requirement that says "keyspace", or leave it for a follow-up change?
 Recommended: add the one requirement, and replace the spec's opening
@@ -458,11 +546,16 @@ any other entry at that sequence already makes an honest witness refuse
 the abandoned one, and no abort entry would bind a dishonest witness
 either.
 
-**D4. Incoming-control evidence.** Leave "Full governance handoff"
-unamended and rely on the limit stated in "Handoff phases", or amend it
-too? Recommended: leave it, and ask the reader to confirm that "required
-incoming-control evidence" can mean what the profile requires. If the
-reader says no, it becomes a fifth amended requirement.
+**D4. "Full governance handoff".** Leave it unamended and rely on the
+limit stated in "Handoff phases", or amend it too? The first draft
+recommended leaving it and asking the reader. The reader ruled that it
+cannot stand unamended and recommended amending it (G1). Recommended now:
+amend, narrowing the group handoff to a transfer of present roster
+authorization. The alternative the reader named is to specify a stronger
+profile before any exclusive transfer is claimed. Status: carried out as
+the author's proposal on 2026-11-28, on the reader's recommendation and
+the coordinator's instruction. The requirement is in the delta as a fifth
+MODIFIED block. The user has not confirmed it.
 
 **D5. Durable actions in the freshness list.** The amended text adds "any
 action whose effect outlasts the check" to the actions that need an
