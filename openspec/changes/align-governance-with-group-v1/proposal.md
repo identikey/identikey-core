@@ -7,14 +7,15 @@
 **Preparation:** 2026-11-28. Upstream is identikey-protocol
 `docs/standards/identikey-group-v1.md`, folded there on 2026-11-27 with
 its change `add-governed-groups` (`086a0e0`) and amended on 2026-11-28
-(`f2e361f`, `b3f8892`, `12dbfef`). This change cites it as it stands at
-`12dbfef`. Anchors: that standard's §16 and §16.1; the
+(`f2e361f`, `b3f8892`, `12dbfef`, `eaff0e7`, `657c5ae`, `1dec1d3`).
+This change adopts it as it stands at `1dec1d3`. Anchors: that standard's §16 and §16.1; the
 archived protocol design, sections "Identifier" and "Map to the core
 governance contract"; `openspec/specs/keyspace-governance/spec.md` (blob
 `7164e54`); `docs/ARCHITECTURE.md` ADR-013. Outcome: revision of an
 accepted contract. Revised 2026-11-28 after the advise send-back
 `reviews/2026-11-28-advise.md` (G1, G2) and again after
-`reviews/2026-11-28-advise-2.md` (H1), so a fresh advise is owed.
+`reviews/2026-11-28-advise-2.md` (H1) and
+`reviews/2026-11-28-advise-3.md` (M1, M2), so a fresh advise is owed.
 Authority: none. The user's decisions are in the
 protocol change's `steer.md`. They decided the standard. They did not
 activate this change. It alters living commitments, so it stays PENDING
@@ -61,7 +62,9 @@ breaching its own contract.
 - "Collective control evidence". Under the group profile the evidence is
   the XID, the log from the founding entry, and a head. The group has no
   signing key and no document, so nobody holds Sign, Auth, Elect,
-  Transfer, or Update for it. A witness can hide a later entry from a
+  Transfer, or Update for it. A verifier takes a bundle in the standard's
+  order: findings are merged before the tip or the head can refuse it. A
+  conflict is two settled entries in one bundle, verified in one call. A witness can hide a later entry from a
   verifier on first contact, and the text says so.
 - "Handoff phases are independently abortable". A profile with no secret
   and no control key may run the four phases in a restricted form, one
@@ -114,8 +117,9 @@ breaching its own contract.
   and the v1 keyspace wire are untouched.
 - What core promises less of after this change: a guild no longer has to
   be bound to a keyspace, the group profile has no abort, a group handoff
-  is not an exclusive transfer of control, and a grant can be honored for
-  a bounded time after the entry that ends it.
+  is not an exclusive transfer of control, a group freezes only for a
+  verifier that is given both settled entries in one bundle, and a grant
+  can be honored for a bounded time after the entry that ends it.
 
 ## User journey & surfaces
 

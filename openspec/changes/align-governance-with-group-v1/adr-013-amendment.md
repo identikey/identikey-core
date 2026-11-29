@@ -62,6 +62,7 @@ this ADR change or narrow. The rest stands.
    admins. The XID is stable across roster, rule, key, and witness changes.
    Two things limit what a group can do under it, and they differ. A verified
    conflict freezes the group for good, and nothing new is authorized. A
+   conflict is two settled entries at one sequence in one bundle. A
    `policy` rule that can no longer be met is not a freeze: the root cannot be
    recovered, and the last state, live grants, heads, and every rule that can
    still be met carry on under the same XID. In either case the members may
@@ -98,15 +99,19 @@ this ADR change or narrow. The rest stands.
    member key. And replacing a key ends its use going forward, not its power
    over the sequences where it was valid (standard §8.7, §9.2). Keys that met
    an entry's rule at a past sequence, with the witness key of that sequence,
-   can still make a second settled entry there, which freezes the group for a
-   verifier that sees both. With keys that met the `policy` rule there they
+   can still make a second settled entry there. It freezes the group for a
+   verifier that is given both settled entries in one bundle and verifies them
+   in one call. A verifier shown the second entry only in a bundle of its own
+   does not freeze: its stored tip is a hash, not the other record, and it
+   keeps to the chain of its tip (standard §9.3, §14.1). With keys that met
+   the `policy` rule there they
    can also make an entry no v1 verifier can read, which stops a verifier that
    is given it, or another chain from there, which a verifier on first contact
    accepts. An old exit key is admissible only at a sequence whose predecessor
    state names it, and only for a witness-only replacement. With keys that met
    the `policy` rule there it needs no witness, and the replacement names a
-   witness of the signers' choosing, so it is the freeze and can be the start
-   of another chain. So a group v1 handoff is a transfer of present roster
+   witness of the signers' choosing, so in one bundle beside the group's own
+   entry it is the freeze, and it can be the start of another chain. So a group v1 handoff is a transfer of present roster
    authorization. It is not reported as an exclusive transfer of all
    governance powers, and no profile that gives one is defined.
 

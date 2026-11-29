@@ -19,8 +19,9 @@ public identifier or as a keyspace ID. Roster, role, rule, member-key, exit-key,
 and witness changes SHALL NOT move the XID.
 
 Two things limit what a group can do under its XID, and they differ. A verified
-conflict freezes the group for good: a verifier that holds it SHALL authorize
-nothing new for that XID, and no grant is live (standard §9.3). A `policy` rule
+conflict freezes the group for good: a verifier that has stored one SHALL
+authorize nothing new for that XID, and no grant is live (standard §9.3).
+"Collective control evidence" says what a verified conflict is. A `policy` rule
 that can no longer be met is not a freeze. Nothing bypasses or lowers that rule,
 so the root cannot be recovered, and what only the `policy` rule can change
 stays as it is. The last state stands under the same XID, a standing grant runs
@@ -62,7 +63,7 @@ and is not defined here.
 - THEN the answer is no, and the keyspace stays under its own rules.
 
 #### Scenario: Frozen group is replaced
-- GIVEN a group that is frozen by two settlement records at one sequence
+- GIVEN a group whose verifiers have each stored a verified conflict, from one bundle that carried two settled entries at one sequence
 - WHEN its members found a new group
 - THEN the new group has a different XID, and nothing in this contract carries the old XID's standing to the new one.
 
@@ -126,16 +127,21 @@ handoff SHALL say which of them have moved.
   of the state before it, whenever it is made, and it still has to pass every
   check the standard makes. Keys that met an entry's rule in that state, with
   the witness key that state names, can still produce a second settled entry at
-  that sequence, which freezes the group for a verifier that sees both. Keys
-  that met the `policy` rule in that state, with that witness key, can also
-  produce an established entry there that a verifier cannot read, which stops
-  that verifier, or another chain from that sequence with a fresh head, which a
+  that sequence. It freezes the group for a verifier that is given both settled
+  entries in one bundle and verifies them in one call (standard §9.3, §14.1). A
+  verifier that is shown the second entry only in a bundle of its own does not
+  freeze: its stored tip is a hash and is never the other record, so it keeps
+  to the chain of its tip and refuses the other. Keys that met the `policy`
+  rule in that state, with that witness key, can also produce an established
+  entry there that a verifier cannot read, which stops a verifier that is
+  given it, or another chain from that sequence with a fresh head, which a
   verifier accepts on first contact or when it has verified nothing past that
   sequence. An exit key is admissible only at a sequence whose predecessor
   state names it. There it can settle only a witness-only replacement that the
   `policy` rule of that state approved. With the keys that met that rule it
   needs no witness to do so, and the replacement names a witness of the
-  signers' choosing, so it is the freeze and can be the start of another chain.
+  signers' choosing, so in one bundle beside the group's own entry it is the
+  freeze, and it can be the start of another chain.
   An exit receipt cannot establish an entry that a verifier cannot read. The
   keys of a past quorum alone settle nothing. No rotation erases this authority
   (standard §8.7, §9.2).
@@ -175,12 +181,17 @@ present roster authorization only.
 #### Scenario: Past quorum signs at an old sequence
 - GIVEN owner keys that met the `policy` rule in the state at sequence 4 and were removed at sequence 9, and the witness key that state names
 - WHEN those keys sign, and that witness key settles, a second policy entry whose parent is the entry at sequence 4
-- THEN a verifier that holds both entries at sequence 5 reports a conflict and freezes at sequence 4, a verifier on first contact that is shown only that chain with a fresh head accepts it, and signatures by those removed keys on an entry after sequence 9 are not approvals
+- THEN a verifier that is given both entries at sequence 5 in one bundle, one of them as a rival, reports a conflict and freezes at sequence 4, a verifier on first contact that is shown only that chain with a fresh head accepts it, and signatures by those removed keys on an entry after sequence 9 are not approvals
+
+#### Scenario: Past quorum's entry shown in a bundle of its own
+- GIVEN that same second entry at sequence 5, and a verifier that verified the group's chain in an earlier bundle and stored its tip at sequence 9
+- WHEN the verifier is given a bundle that carries only the chain with the second entry, and not the group's own entry at sequence 5
+- THEN it refuses that bundle for the tip, stores no conflict, does not freeze, and keeps to the group's chain, because the stored tip is a hash and is not the other settlement record
 
 #### Scenario: Founder who governed alone, under the group profile
 - GIVEN a group founded by one owner who holds the founding exit key, and a later settled handoff to three other owners that drops the founder
 - WHEN the founder's founding member key signs a witness-only replacement whose parent is the founding entry, and the founding exit key settles it
-- THEN a verifier that holds the group's chain and is shown that entry reports a conflict at sequence 1, the founder's removed member key is not an approval on any entry after the state that dropped it, and this contract does not report the handoff as exclusive
+- THEN a verifier that is given one bundle carrying the group's entry at sequence 1 and that entry, one of them as a rival, reports a conflict at sequence 1 and freezes at the founding state, a verifier that verified the group's chain earlier and is given that entry only in a bundle of its own refuses it for the tip and stores no conflict, the founder's removed member key is not an approval on any entry after the state that dropped it, and this contract does not report the handoff as exclusive
 
 #### Scenario: Policy gives a role the root without its holders signing
 - GIVEN a settled policy entry that makes `auditor` the role of the `policy` rule, signed by none of the auditors
@@ -206,15 +217,39 @@ as the group's only when the founding entry hashes to the XID and every later
 entry, replayed from the founding entry with no gap, is valid, approved under
 the policy before it, and settled. A verifier SHALL treat that state as current
 for a new action only with a head over the last entry of the longest valid chain
-it holds, signed by the witness named in the state at that entry, that meets the
-action's freshness rule. A verifier SHALL keep the highest head it has accepted
-for an XID and the tip of the longest chain it has verified, and SHALL refuse a
-log that does not extend them. It SHALL keep a verified conflict and an
-established unreadable entry as durably as that head, and under either it SHALL
-authorize nothing new for the group. A receipt or a head alone SHALL NOT be
-control evidence: a witness key or an exit key by itself SHALL NOT be able to
-author an entry, change the roster or the rules, or make an entry effective
-that lacks its approvals.
+it holds, with no settled rival that extends that chain, signed by the witness
+named in the state at that entry, that meets the action's freshness rule. A receipt or a head alone SHALL NOT be control
+evidence: a witness key or an exit key by itself SHALL NOT be able to author an
+entry, change the roster or the rules, or make an entry effective that lacks
+its approvals.
+
+A verifier SHALL keep, for each XID and with the same durability, the highest
+head it has accepted, the tip, a verified conflict, and the sequence of an
+established unreadable entry. The tip is the sequence and entry hash of the last
+settled entry of the longest chain the verifier has verified, as the standard
+defines it (§10). A verifier SHALL take a bundle in the order of standard §14.1,
+and findings come before rollback:
+
+- It SHALL first verify what the bundle shows and merge the bundle's findings
+  into the stored record. A conflict is two settled entries with one parent,
+  both carried in that bundle and both verified in that call. An unsupported
+  finding is an established unreadable entry, in the chain or as a rival.
+- When the record then holds a conflict or an unsupported finding, stored
+  earlier or merged now, that finding SHALL be the verdict. Neither the tip nor
+  the head SHALL be checked, both SHALL be left as they were, and the verifier
+  SHALL authorize nothing new for the group.
+- Only when the record holds no finding SHALL the verifier refuse a bundle for
+  the tip or the head. It SHALL then refuse a bundle that does not have the tip
+  entry at the tip's sequence, either among the settled entries of its chain or
+  as the settled rival that extends the chain. When the record holds a head and
+  no tip, it SHALL refuse a log that does not extend that head.
+
+A bundle that shows a second settlement record or an established unreadable
+entry SHALL NOT be refused for the tip or the head, however far behind the tip
+it is. The tip is a hash. It SHALL NOT be treated as one of the two records of a
+conflict. A verifier that is shown two settlement records only in separate
+bundles has not verified them together: it does not freeze, it keeps to the
+chain of its tip, and it refuses the other (§9.3, §14.1).
 
 That evidence shows the state is current only as far as the witness is honest.
 The witness, including one the group has since replaced, can sign a fresh head
@@ -265,9 +300,27 @@ stay unchanged by guild operations.
 
 #### Scenario: Log behind a stored head
 
-- GIVEN a verifier that has accepted a head at sequence 9 for a group
-- WHEN it is given a log that ends at sequence 7 with a fresh head by the witness named there
-- THEN it refuses the log
+- GIVEN a verifier that has stored a tip and a head at sequence 9 for a group and holds no conflict and no unsupported finding
+- WHEN it is given a bundle that ends at sequence 7 with a fresh head by the witness named there, and the bundle shows no conflict and no established unreadable entry
+- THEN it refuses the bundle
+
+#### Scenario: Finding behind the tip is not refused
+
+- GIVEN a verifier that has stored a tip and a head at sequence 10 for a group
+- WHEN it is given a valid bundle that ends at sequence 5 and carries two settled entries at sequence 5, or an established unreadable entry there
+- THEN it stores the finding and reports conflict or unsupported, it does not refuse the bundle for the tip or the head, its tip and head stay as they were, and it authorizes nothing new for the group from then on
+
+#### Scenario: Tip carried as a rival that extends the chain
+
+- GIVEN a verifier whose tip is a settled entry at sequence 10, stored when that entry was the rival that extended a chain ending at sequence 9
+- WHEN it is given a bundle whose chain ends at sequence 9 and carries that same entry as a rival
+- THEN the bundle is not refused for the tip, the log verifies, and nothing new is authorized on it because a settled rival extends the chain
+
+#### Scenario: Two settlement records in separate bundles
+
+- GIVEN a verifier that has verified a chain with settled entry A at sequence 5 and stored its tip there or later
+- WHEN it is later given a bundle whose chain has a different settled entry B at sequence 5 and does not carry A
+- THEN it refuses that bundle for the tip, stores no conflict, and does not freeze, and a bundle that carries A and B together, one of them as a rival, is the conflict
 
 #### Scenario: First contact with a withheld suffix
 
@@ -331,8 +384,8 @@ receipt dated after the entry's expiry SHALL NOT be a settlement record. That
 protection holds only while the witness is honest about time. This contract
 SHALL NOT state that an approved, unsettled entry is dead once its expiry has
 passed: a witness that backdates a receipt can settle it while its sequence is
-open, and can freeze the group once another entry has settled there (standard
-§9.1, §9.4). Abandoning an entry SHALL NOT restore founder authority, which the
+open, and once another entry has settled there the two are a conflict for a
+verifier that is given both in one bundle (standard §9.1, §9.3, §9.4). Abandoning an entry SHALL NOT restore founder authority, which the
 group profile does not have.
 
 The full machine SHALL apply to any profile that releases a secret or holds a
@@ -379,7 +432,7 @@ here.
 
 - GIVEN a settled group entry at one sequence and an approved sibling there that was never settled
 - WHEN a key admissible for the sibling signs a receipt for it dated before its expiry
-- THEN a verifier that sees both records reports a conflict and freezes at the predecessor
+- THEN a verifier that is given both settled entries in one bundle and verifies them in one call reports a conflict and freezes at the predecessor, and a verifier that is shown them only in separate bundles does not freeze and keeps to the chain of its tip
 
 #### Scenario: Handoff in two entries
 
@@ -438,13 +491,15 @@ MAY honor a grant only when all of these hold (standard §11):
 - the grant's digest is standing in the state at the head,
 - the presented body is canonical, hashes to that digest, and names the group,
 - the current time is inside the grant's window,
-- the head is over the last entry of the chain the relying party holds, and its
-  age by the relying party's clock is not greater than the grant's `head_age`,
+- the log verifies, the head is over the last entry of the chain the relying
+  party holds, no settled rival extends that chain, and the head's age by the
+  relying party's clock is not greater than the grant's `head_age`,
 - the relying party has stored no conflict and no unsupported finding for the
   group.
 
-A relying party that has accepted a head whose state no longer holds the grant
-SHALL refuse it.
+A relying party that has verified a log whose state no longer holds the grant
+SHALL refuse it, whether that log came with a head or only moved the relying
+party's tip.
 
 This is delegation under bounded staleness, and this contract SHALL NOT describe
 it as more. A revocation or policy change that settled after the head a relying
@@ -514,7 +569,7 @@ evidence" states.
 
 - GIVEN a relying party that holds a head, and a revocation of the grant that settled after that head
 - WHEN the holder presents the grant inside `head_age` and the relying party has not seen the later entry
-- THEN the relying party may still honor it, and it refuses the grant once it accepts a head that includes the revocation
+- THEN the relying party may still honor it, and it refuses the grant once it has verified a log that includes the revocation, with or without a head
 
 #### Scenario: Head behind the chain
 
@@ -567,6 +622,17 @@ as written, and nothing here loosens them.
   what a `witness-v1` head is not. The exit key SHALL be read as the exceptional
   recovery that "Migration finality is the outgoing descriptor" allows, and it
   is admissible only where the standard says (§9.4).
+- **Conflict.** Where "Conflict and settlement semantics" and "Finality gates
+  secret release" freeze on two settlement records, the two records are, for a
+  group, two settled entries with one parent that are carried in one bundle and
+  verified in one call (standard §9.3, §14.1). The verifier's stored tip is an
+  entry hash and SHALL NOT count as one of them. A verifier that is shown the
+  two records only in separate bundles does not freeze: it keeps to the chain
+  of its tip and refuses the other. Where those requirements say "in either
+  order", the order of entries and rivals inside the bundle SHALL NOT choose.
+  Once a conflict is stored it SHALL govern whatever the verifier is given
+  later. This reading is for a group only. Every other profile keeps those
+  requirements as written.
 - **Limits and compatible sets.** Where a mechanism version fixes its evidence
   limits and the combinations it accepts, a founding policy that names that
   mechanism SHALL count as stating the maximum and the compatible set that
@@ -624,13 +690,19 @@ as written, and nothing here loosens them.
 
 - GIVEN two approved sibling entries and one receipt by the witness in office
 - WHEN replicas see the two entries in opposite orders
-- THEN both treat the entry with the receipt as effective and reject the other, and a second receipt for the other sibling would freeze the group at the predecessor
+- THEN both treat the entry with the receipt as effective and reject the other, and a second receipt for the other sibling would freeze the group at the predecessor for a verifier that is given both settled entries in one bundle
+
+#### Scenario: Group conflict needs both entries in one bundle
+
+- GIVEN a group with two settled entries at one sequence, and a verifier that has verified one of them and stored its tip
+- WHEN the verifier is given the other in a bundle that does not carry the first
+- THEN it does not freeze and keeps to the chain of its tip, and it freezes only on a bundle that carries both, whichever of the two is in the chain and whichever is the rival
 
 #### Scenario: Where a head is served is not authority
 
 - GIVEN a group whose policy names one witness key
 - WHEN a mirror serves the group's log with a head signed by another key
-- THEN the head is refused, and the mirror's name or address counts for nothing
+- THEN the bundle is rejected for its head, and the mirror's name or address counts for nothing
 
 #### Scenario: Group seat is not keyspace membership
 

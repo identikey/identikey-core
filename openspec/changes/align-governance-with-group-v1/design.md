@@ -8,8 +8,9 @@ an architecture reader has accepted it, and it is folded.
 The source is identikey-protocol `docs/standards/identikey-group-v1.md`.
 This change was first written against protocol commit `086a0e0`
 (2026-11-27). The standard was then amended on 2026-11-28 at `f2e361f`,
-and again at `b3f8892` and `12dbfef`. Section numbers and quotations
-below are of the standard as it stands at `12dbfef`. Its §16 maps each
+and again at `b3f8892`, `12dbfef`, `eaff0e7`, `657c5ae`, and `1dec1d3`.
+Section numbers and quotations below are of the standard as it stands at
+`1dec1d3`, the revision this change adopts. Its §16 maps each
 of the sixteen requirements in
 `openspec/specs/keyspace-governance/spec.md` to what the standard does,
 and names four that need a core amendment. This change amends those four
@@ -26,7 +27,11 @@ changes. G1: "Full governance handoff" cannot stand unamended. G2: a
 below. The second review (`reviews/2026-11-28-advise-2.md`, same reader)
 resolved G2, partly resolved G1, and sent back one item. H1: authority
 belongs to a credential, not to the person who holds it. That is carried
-out too, and a fresh advise is owed.
+out too. The third review (`reviews/2026-11-28-advise-3.md`, same reader)
+resolved H1 and sent back two items, both from the standard gaining §14.1
+"Order for a bundle" after this text was written. M1: findings come
+before rollback. M2: a conflict is two settled entries in one bundle,
+verified in one call. Both are carried out, and a fresh advise is owed.
 
 The user's decisions behind the standard are in identikey-protocol
 `openspec/changes/archive/2026-11-27-add-governed-groups/steer.md`. The
@@ -169,10 +174,34 @@ Now. The rule becomes "the evidence the profile defines, all of it in
 agreement". The three-part form stays for a profile that has a document
 and a binding. Under the group profile the evidence is the XID, the log
 replayed from the founding entry, and a head (§14, §10). "Older than the
-governance epoch" becomes "does not extend the highest head already
-accepted". A verifier also keeps a verified conflict (§9.3) and an
-established unreadable entry (§15), and authorizes nothing new under
-either.
+governance epoch" becomes the standard's stored record: the highest head,
+the tip, a verified conflict (§9.3), and an established unreadable entry
+(§15). The verifier authorizes nothing new under either finding.
+
+The order is the standard's §14.1, and the text states it (M1). A bundle's
+findings are verified and merged into the record first. A finding, stored
+or new, is the verdict, and then neither the tip nor the head is checked
+or changed. Only with no finding may a bundle be refused for the tip or
+the head. The tip test is the standard's: the bundle has the tip entry at
+the tip's sequence, in its chain or as the settled rival that extends the
+chain. The draft before this one said a verifier "SHALL refuse a log that
+does not extend them", with no condition. Under that sentence a verifier
+with a tip at 10 would refuse a bundle ending at 5 that carries two
+settled entries at 5, throw the conflict away, and go on authorizing.
+
+Four more sentences were made exact in the same pass, beyond the places
+the review named. "Current for a new action" and the grant conditions now
+exclude a chain that a settled rival extends (§10, §13). A relying party
+refuses a grant once it has verified a log without it, with or without a
+head, because the tip moves either way (§10.1). And a head signed by the
+wrong key rejects the bundle, where the earlier text said the head was
+refused (§10).
+
+A conflict is defined here once and used everywhere else (M2): two
+settled entries with one parent, both carried in one bundle and both
+verified in one call. The stored tip is a hash and is never one of the
+two. A verifier shown the two records only in separate bundles does not
+freeze. It keeps to the chain of its tip and refuses the other (§9.3).
 
 The group profile has no group signing key and no group document. The
 five powers are therefore available to nobody. The new text refuses a
@@ -191,9 +220,12 @@ Limits the new text states:
   one effective without its approvals. The words "by itself" follow §9.1,
   which says this is a statement about a witness key alone.
 - The verifier keeps the tip of the longest chain it has verified beside
-  its highest head. The standard added the tip at `f2e361f` (§10, §14).
-  Without it the core text would ask less of a verifier than the standard
-  does. This sentence was added with H1 and no review asked for it.
+  its highest head (§10, §14). The standard added the tip at `f2e361f`.
+  The sentence was added with H1 and rewritten for M1.
+- A group does not freeze for a verifier that never gets both entries in
+  one bundle. That is less than the inherited conflict requirements say
+  for other profiles, where two records freeze in either order. The
+  added requirement says so under "Conflict".
 - The anchor is reserved and undefined (§9.5). It is named as open.
 - An XID document is not evidence of control of a group XID. Whether one
   can be projected at all is open. This change does not depend on the
@@ -219,9 +251,9 @@ new text does:
   entry, and "an approval cannot be withdrawn" (§8.6). The map says an
   entry is abandoned "by letting it expire". Expiry is checked against a
   receipt time that is the witness's word. A witness that backdates can
-  settle an expired entry while its sequence is open, and can freeze the
-  group once another entry has settled there (§9.1 "Backdate" and
-  "Freeze", §9.4). The new text forbids the contract from saying an
+  settle an expired entry while its sequence is open. Once another entry
+  has settled there the two are a conflict, for a verifier that is given
+  both in one bundle (§9.1 "Backdate" and "Freeze", §9.3, §9.4). The new text forbids the contract from saying an
   approved, unsettled entry is dead.
 - **Several entries are several handoffs.** Replacing owners can take a
   roster entry that adds and a later one that drops. Each is effective
@@ -314,7 +346,7 @@ Each row of the §16 map was read against the living requirement text.
 | Exact transition authorization | Implemented | Holds except for "keyspace", which a group signature cannot bind because there is none. See F1. The protocol domain is bound by the `kind` inside the signed content, not by a label on the member signature. |
 | Full governance handoff | Implemented for roster and policy, for the entries after the handoff. The outgoing keys keep their power over the sequences before it (§9.2). | The row read "Implemented for roster and policy" at `086a0e0` and was widened at `f2e361f`. It still says "No group key exists, so no key is retired", which does not answer for the exit key. Amended as a fifth requirement. See F2 and F6. |
 | Optional predeclared recovery | Restricted | Holds. |
-| Conflict and settlement semantics | Implemented | Holds. The standard's freeze is permanent, which the core text allows. |
+| Conflict and settlement semantics | Implemented | Holds, with one group reading. The standard's freeze is permanent, which the core text allows. A group conflict is two settled entries in one bundle, verified in one call (§9.3, §14.1). Shown in separate bundles they do not freeze. The core text says two records freeze, so the added requirement gives the group reading. |
 | Stable collective XID | Core amendment | Holds. The amended text keeps a permanent freeze (§9.3) apart from a root that cannot be recovered (§8.7). |
 | Governed collective action and identity control | Restricted to delegation | Holds. See F5 on handoff treatment of grants. |
 | Registry authority is independent of discovery | No Registry | Holds. |
@@ -354,8 +386,9 @@ and the subject problem goes to a follow-up change.
 The draft that stood here said the unamended requirements "apply to the
 group's log and policy". That sentence was reread against each of the
 twelve requirements outside the standard's four. One of the twelve,
-"Full governance handoff", has since been amended in its own right (G1). It is wrong for one, not enough for three, and it does nothing for
-one. The added requirement is written from this table.
+"Full governance handoff", has since been amended in its own right (G1). It is wrong for one, not enough for four, and it does nothing for
+one. The fourth, "Conflict and settlement semantics", was found at the
+third review. The added requirement is written from this table.
 
 | Unamended requirement | Read with the group as subject | What the added requirement says |
 |---|---|---|
@@ -363,11 +396,11 @@ one. The added requirement is written from this table.
 | Exact transition authorization | Not enough. "Keyspace" has no referent, and a founding entry does not carry its own XID. | "Keyspace in an approval": met by the group XID while no keyspace is bound. Founding binds the XID by derivation. The policy is bound through the parent. A later bound keyspace is bound again. |
 | Full governance handoff | The subject is already the guild. The subject fix does nothing for it. See F2. | Nothing. It is amended as its own requirement (G1), so eleven requirements are left unamended. |
 | Optional predeclared recovery | Works as written. The subject is the guild. | Nothing needed. The exit key is named under "Mechanism classes". |
-| Conflict and settlement semantics | Works as written. | Nothing needed. |
+| Conflict and settlement semantics | Not enough (found at the third review, M2). "With two settlement records, governance SHALL freeze" is true for a group only when both settled entries are in one bundle. | "Conflict": the two records are two settled entries with one parent in one bundle and one call. The tip is never one of them. Separate bundles do not freeze. |
 | Governed collective action and identity control | Works, with most of it not triggered: no signing or identity mechanism is declared. "Membership" is ambiguous once a group and a keyspace each have a roster. | "What a group does not have" and "Membership". |
 | Registry authority is independent of discovery | The Registry clauses are not triggered. The discovery and single-operator clauses apply. | "Discovery": the anchors are the XID and the witness key, and the deployment says the ordering authority is one operator. |
 | Version cut rejects legacy administering | Wrong. Its subject is a keyspace log and its v1 rules. Read for a group it would say a group is recognized by a keyspace genesis profile, and it would put fade, nest, and epoch rules on a group log. | "Version cut": keeps its own subject. Founding a group cuts no keyspace over. |
-| Finality gates secret release | Not enough. It names the classes `local-quorum`, `registry-head`, and `witness-set`. The standard's mechanisms are `quorum-v1` and `witness-v1`. Its release half is never triggered. | "Mechanism classes" maps the two. "What a group does not have" says not triggered is not met. |
+| Finality gates secret release | Not enough. It names the classes `local-quorum`, `registry-head`, and `witness-set`. The standard's mechanisms are `quorum-v1` and `witness-v1`. Its release half is never triggered. Its scenario "Settlement equivocates" freezes when a replica sees two records "in either order", which for a group is true only inside one bundle. | "Mechanism classes" maps the two. "What a group does not have" says not triggered is not met. "Conflict" gives the one-bundle reading. |
 | Adapter evidence is one transition | Not enough. "A profile that states no maximum … SHALL be rejected at genesis." A founding policy states none. The limits are fixed by the mechanism version (§5.4). Read strictly, every v1 group would be rejected at founding. | "Limits and compatible sets": naming the mechanism counts as stating its maximum and its compatible set. |
 | Pre-activation effects are not current | Works once "the last activated document and checkpoint" has a meaning for a group. | "Subject": it means the state at the last settled entry. |
 | Migration finality is the outgoing descriptor | Works once "settlement descriptor" has a meaning. The labeled-mix clause is not triggered, because no incoming readiness evidence exists. | "Subject" defines the descriptor. "Mechanism classes" places the exit key as the exceptional recovery. |
@@ -495,15 +528,16 @@ So, for the sequences where each was good:
 - **Old member keys alone** can approve a new entry at an old sequence.
   They settle nothing.
 - **Old member keys that met the rule, with the witness key of that
-  sequence,** can freeze (a second settled entry), stop (an established
-  entry no v1 verifier reads, which needs the `policy` rule), or fork
+  sequence,** can freeze (a second settled entry, for a verifier that is
+  given it beside the group's own entry in one bundle), stop (an
+  established entry no v1 verifier reads, which needs the `policy` rule), or fork
   (a policy entry that names a witness of their own, then another chain
   with a fresh head, accepted by a verifier on first contact or one that
   has verified nothing past that sequence).
 - **Old member keys that met the `policy` rule, with the exit key of
   that sequence,** need no witness. They approve a witness-only
   replacement and settle it with an exit receipt. Beside the group's own
-  entry at that sequence it is the freeze. It also names a witness of
+  entry at that sequence, in one bundle, it is the freeze. It also names a witness of
   their choosing, which settles the rest of another chain, and that is
   the fork. It is not the stop: an exit receipt does not establish an
   unreadable entry (§15).
@@ -515,10 +549,26 @@ and the time on its receipt are whatever the signers write.
 What limits it, from §9.2: an honest witness never signs a second receipt
 at a sequence, a past quorum's keys alone settle nothing, and a verifier
 that has verified the real log past the fork point refuses the fork. It
-does not refuse the freeze or the stop, which count at any sequence.
+does not refuse the freeze or the stop. A second settlement record or an
+established unreadable entry counts at any sequence, and it is merged
+into the record before the tip is checked, so the tip cannot refuse the
+bundle that shows it (§14.1).
 
-No core requirement is contradicted: "Conflict and settlement semantics"
-already freezes on two records. The consequence for core is in what a
+What a freeze needs, from §9.3 and §14.1: both settled entries in one
+bundle, verified in one call. The bundle that stores the conflict carries,
+as a rival, the other chain's entry at the sequence where the two part. A
+verifier that already stored the group's tip and is given the second
+entry only in a bundle of its own refuses that bundle for the tip, stores
+no conflict, and keeps to the group's chain. The tip is a hash, and a
+hash cannot be checked for a parent or a receipt. So the holders of old
+keys freeze a verifier only by getting both entries to it together, and
+the fork reaches only a verifier that has verified nothing past the point
+where the chains part.
+
+No core requirement is contradicted for other profiles. For a group,
+"Conflict and settlement semantics" and "Finality gates secret release"
+are read through the "Conflict" bullet of the added requirement. The
+consequence for core is also in what a
 handoff may be called. "Full governance handoff" names this historical
 receipt authority, states it of keys, and says no rotation erases it.
 "Collective control evidence" points at it. The scenario "Late receipt on
