@@ -26,9 +26,12 @@ chain. A fourth, `1d94d23` with wording at `9ffc89e` and `9259729`,
 came from the review of the standard itself, and it does change a rule:
 the second check gains a third part, so that a replaced key can no longer
 supply a rival's proposer signature or a consent, and the summaries of
-§9 and §9.4 are made conditional on evidence that counts. Section numbers
-and quotations below are of the standard as it stands at `9259729`, the
-revision this change adopts, except where a passage says it records an earlier revision. Its
+§9 and §9.4 are made conditional on evidence that counts. A fifth,
+`8865878` with wording at `2f89c00`, came from the second review of the
+standard and adds a fourth part: a key the chain added and then replaced
+can no longer sign, as an added key, a rival that others approved.
+Section numbers and quotations below are of the standard as it stands at
+`2f89c00`, the revision this change adopts, except where a passage says it records an earlier revision. Its
 §16 maps each of the sixteen requirements in
 `openspec/specs/keyspace-governance/spec.md` to what the standard does,
 and names four that need a core amendment. This change amends those four
@@ -695,9 +698,14 @@ replacement cannot know of it, and is still exposed. Two rules give this.
   be given again, counting only a key the rival adds to that member and
   an old key that the rival leaves with the member and that the member
   still holds in the end state. The rival is retired for want of a
-  consent only when neither kind supplies it. Added keys are not tested
-  against the end state, and the member need not still hold the role. The three parts cover every signature by an old key that the
-  first check required. A rival that fails any part is retired evidence. It is
+  consent only when neither kind supplies it, and the member need not
+  still hold the role. Since `8865878` there is a fourth part, from the
+  second review of the standard: a key the rival adds that the chain has
+  named in any state, as a member's key, the witness key, or the exit
+  key, must be in the end state a key of the member the rival gives it
+  to, and a key the chain never named is not tested. The verifier builds
+  the set of named keys per bundle and does not store it. The four parts
+  cover every signature the first check required. A rival that fails any part is retired evidence. It is
   ignored, it is not a second settlement record, it does not establish an
   unreadable entry, and nothing is stored for it. A rival whose parent is
   the chain's last settled entry gets no second check, and neither do the

@@ -140,13 +140,15 @@ handoff SHALL say which of them have moved.
   key, that that state names, or when a rule it had to meet is not met by
   approvals that are still live in that state, or when its proposer no longer
   holds the key that proposed it, or when a consent it needed can no longer be
-  supplied, by the test "Collective control evidence" gives. And a bundle shows
+  supplied, or when it adds a key that the chain has named and that state does
+  not give to the member the rival gives it to, each by the test "Collective
+  control evidence" gives. And a bundle shows
   a finding
   only when its chain has the verifier's stored tip among its settled entries,
   so a bundle whose chain ends before the replacement, or is another chain,
   shows that verifier no finding. To that verifier, then, an entry beside its
   chain that needs such a key, for its receipt, to meet a rule, as its
-  proposer's key, or for a consent, is not a second settlement record and freezes nothing, and one that the verifier
+  proposer's key, for a consent, or as a key it adds, is not a second settlement record and freezes nothing, and one that the verifier
   cannot read is not established and stops nothing. A chain that leaves the
   verifier's chain before its tip is not accepted, and a head by a replaced
   witness key is never current. An exit key that is still in office does not
@@ -301,10 +303,18 @@ stored tip:
   key the rival adds to that member, and one by an old key that the rival
   leaves with that member and that the member still holds in that state. The
   rival is retired for want of a consent only when no signature of either kind
-  supplies it. A signature by an added key is not tested against that state.
-  The member need not still hold the role it gained. A signature the rival did
-  not need, by an old key that is no longer held, does not retire it. A rival that fails
-  any of the three parts is retired evidence and SHALL be ignored: it is not a second settlement record,
+  supplies it. The consent test does not ask that an added key be held in that
+  state. The member need not still hold the role it gained. Each key the rival
+  adds SHALL be tested on its own: an added key that the chain names in any
+  state, from the founding entry to that state, as a member's key, the witness
+  key, or the exit key, SHALL be in that state a key of the member the rival
+  gives it to, whether or not the chain ever replaced it. An added key that
+  the chain names in no state is not tested. The verifier builds the set of
+  named keys for each bundle as it walks the bundle's chain, and does not store
+  it. This test does not apply to a rival the verifier cannot read. A signature
+  the rival did not need, by an old key that is no longer held, does not retire
+  it. A rival that fails
+  any of the four parts is retired evidence and SHALL be ignored: it is not a second settlement record,
   it does not establish an unreadable entry, the bundle is not rejected for it,
   and nothing is stored for it. A rival whose parent is the chain's last settled entry
   gets no second check, and neither do the entries of the chain.

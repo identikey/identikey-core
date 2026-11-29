@@ -116,8 +116,9 @@ this ADR change or narrow. The rest stands.
    in that state, the key that signed and the rule's role, its proposer must
    still hold the key that proposed it, and each consent it needed must still
    be supplied, by a key it adds to the consenting member or by an old key it
-   leaves with that member and that the member still holds. Otherwise it is
-   retired evidence and is ignored. And a bundle shows a conflict or an
+   leaves with that member and that the member still holds, and no key it adds
+   may be one the chain has named and that state does not give to the same
+   member. Otherwise it is retired evidence and is ignored. And a bundle shows a conflict or an
    established unreadable entry only when its chain has the verifier's stored
    tip among its settled entries. So once a verifier has verified the entry
    that replaces a key, as an entry of its chain, an entry that needs that key

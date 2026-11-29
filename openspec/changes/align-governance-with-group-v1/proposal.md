@@ -10,8 +10,9 @@ its change `add-governed-groups` (`086a0e0`) and amended on 2026-11-28
 (`f2e361f`, `b3f8892`, `12dbfef`, `eaff0e7`, `657c5ae`, `1dec1d3`) and
 on 2026-11-29 (`9a82bc3`, key retirement and the roles limit; `f069aac`
 and `0e3e662`, wording only; `1d94d23` to `9259729`, the third part of the
-second check, from the standard's own review).
-This change adopts it as it stands at `9259729`. Anchors: that standard's §16 and §16.1; the
+second check, and `8865878` to `2f89c00`, the fourth, both from the
+standard's own review).
+This change adopts it as it stands at `2f89c00`. Anchors: that standard's §16 and §16.1; the
 archived protocol design, sections "Identifier" and "Map to the core
 governance contract"; `openspec/specs/keyspace-governance/spec.md` (blob
 `7164e54`); `docs/ARCHITECTURE.md` ADR-013. Outcome: revision of an
