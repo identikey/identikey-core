@@ -167,8 +167,8 @@ independently abortable", and "Freshness witness for new authority" in
 ## One sentence that depends on decision D1
 
 The delta also adds a requirement, "The governed actor may be a group", as
-the author's proposal. The user has not confirmed it. If the user confirms
-D1, this sentence is appended to the last paragraph of the block above:
+the author's proposal. The user answered yes to D1 on 2026-11-28
+(`steer.md`), so this sentence is appended to the last paragraph of the block above:
 
 ```markdown
 One requirement is added with them, "The governed actor may be a group",

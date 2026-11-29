@@ -96,7 +96,7 @@ breaching its own contract.
   Durable actions join it. A group head is not an admissible freshness
   witness. Use of a grant is delegated use under a declared bound, outside
   that rule, with the bound and its three assumptions stated.
-- **Proposed by the author, not yet confirmed by the user (D1).** A new
+- **Proposed by the author; the user answered yes to D1 on 2026-11-28 (`steer.md`).** A new
   requirement, "The governed actor may be a group". It is added because
   the living spec governs "a governance-capable keyspace" and the standard
   governs a group that is not a keyspace. The standard's map does not name

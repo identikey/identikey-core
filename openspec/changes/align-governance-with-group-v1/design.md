@@ -859,7 +859,8 @@ Recommended: add the one requirement, and replace the spec's opening
 paragraph at fold. Without it the living spec contradicts itself after
 fold. Status: carried out as the author's proposal on 2026-11-28, on the
 coordinator's instruction. The requirement is in the delta and the
-paragraph is under F1. The user has not confirmed it. Three readings in
+paragraph is under F1. The user answered yes on 2026-11-28 (`steer.md`),
+on the distinction between a group and a keyspace. Three readings in
 it go past a change of subject and are listed under F1.
 
 **D2. Grant use after a handoff.** Core's contract will say a grant can be
