@@ -8,6 +8,10 @@
 - [ ] Advise on this change by `astra-arch-review` before it is activated. The reader checks each amended requirement against the standard section it cites, checks that no clause of the four living blocks was lost in the paste, and rules on findings F1, F2, and F6. On F1 the reader rules on the added requirement and on its three readings that go past a change of subject: `witness-v1` as a `witness-set` of one, a mechanism version as the stated maximum, and "not triggered" as distinct from "met".
 - [ ] Apply `adr-013-amendment.md` to `docs/ARCHITECTURE.md` after activation: the pointer sentence on decision 1 and the dated block after "Consequences". Fill in `<date applied>`. Remove no existing sentence.
 
+
+- [ ] G1 (advise 2026-11-28, contract/security semantics): Amend Full governance handoff explicitly for group-v1 incoming evidence and retained exit-key authority; reconcile exclusive-control claims and the proposal/design/ADR inventory. See reviews/2026-11-28-advise.md.
+- [ ] G2 (advise 2026-11-28, standards fidelity): Distinguish stranded root policy from permanent freeze in Stable collective XID and matching proposal/design/ADR text; preserve valid non-root operations, heads and grants under the existing XID. See reviews/2026-11-28-advise.md.
+
 Out of scope, not owed here:
 
 - A group verifier, a registrar, routes, a CLI, and the approval ceremony in core.
