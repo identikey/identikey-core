@@ -113,10 +113,11 @@ this ADR change or narrow. The rest stands.
    against the state at that entry. The key that signed its receipt must still
    be the witness key, or for an exit receipt the exit key, named there, and
    each rule it had to meet must be met by approvals whose members still hold,
-   in that state, the key that signed and the rule's role, and its proposer
-   must still hold the key that proposed it, as must a member whose consent
-   it needed and gave with an old key. Otherwise it is retired evidence and is
-   ignored. And a bundle shows a conflict or an
+   in that state, the key that signed and the rule's role, its proposer must
+   still hold the key that proposed it, and each consent it needed must still
+   be supplied, by a key it adds to the consenting member or by an old key it
+   leaves with that member and that the member still holds. Otherwise it is
+   retired evidence and is ignored. And a bundle shows a conflict or an
    established unreadable entry only when its chain has the verifier's stored
    tip among its settled entries. So once a verifier has verified the entry
    that replaces a key, as an entry of its chain, an entry that needs that key

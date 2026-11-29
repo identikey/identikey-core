@@ -691,9 +691,12 @@ replacement cannot know of it, and is still exposed. Two rules give this.
   role and the number it needs still come from the state before the
   rival. Since `1d94d23` there is a third part, from the standard's own
   review: the proposer's key must still be a key of the same member in
-  the end state, and a consent to a role gained in a roster entry must be
-  given again counting only added keys and old keys the member still
-  holds. The three parts cover every signature by an old key that the
+  the end state, and each consent to a role gained in a roster entry must
+  be given again, counting only a key the rival adds to that member and
+  an old key that the rival leaves with the member and that the member
+  still holds in the end state. The rival is retired for want of a
+  consent only when neither kind supplies it. Added keys are not tested
+  against the end state, and the member need not still hold the role. The three parts cover every signature by an old key that the
   first check required. A rival that fails any part is retired evidence. It is
   ignored, it is not a second settlement record, it does not establish an
   unreadable entry, and nothing is stored for it. A rival whose parent is
@@ -799,9 +802,12 @@ chain, it freezes when the exit entry passes the second check there: the
 exit key is still in office, enough approvals are live, and the proposer
 still holds its key. When that chain has since changed one of these, the
 exit entry is retired evidence and the verifier carries on (§9.4, as
-reworded at `1d94d23`). Two exits at one sequence still freeze a verifier
-given both in one bundle, because an exit leaves the exit key and the
-roster as they were. The "Conflict" bullet of
+reworded at `1d94d23`). Two exits at one sequence do not themselves
+retire each other, because an exit leaves the exit key and the roster as
+they were. So a verifier given both in one bundle whose chain reaches its
+record freezes, unless entries that follow one of them on that chain have
+retired the other: naming another exit key, leaving too few approvals
+live, or re-keying the proposer is each enough (§9.4). The "Conflict" bullet of
 the added requirement carries this: which of two settled entries a
 verifier verified first can decide what the other is to it.
 

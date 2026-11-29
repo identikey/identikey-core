@@ -139,8 +139,9 @@ handoff SHALL say which of them have moved.
   signed its receipt is not the witness key, or for an exit receipt the exit
   key, that that state names, or when a rule it had to meet is not met by
   approvals that are still live in that state, or when its proposer no longer
-  holds the key that proposed it, or when a consent it needed was given with a
-  key its member no longer holds. And a bundle shows a finding
+  holds the key that proposed it, or when a consent it needed can no longer be
+  supplied, by the test "Collective control evidence" gives. And a bundle shows
+  a finding
   only when its chain has the verifier's stored tip among its settled entries,
   so a bundle whose chain ends before the replacement, or is another chain,
   shows that verifier no finding. To that verifier, then, an entry beside its
@@ -217,7 +218,7 @@ handoff.
 #### Scenario: Exit key replaced
 - GIVEN a settled policy entry at sequence 12 that names a new exit key, and no later entry that names the old one again
 - WHEN the old exit key signs a receipt for a witness-only replacement
-- THEN at sequence 13 or later that receipt is not a settlement record for any verifier; at sequence 12, or at an earlier sequence whose predecessor state names the old key, it settles nothing that counts for a verifier that has verified the entry at sequence 12, to which the replacement as a rival is retired evidence and is ignored; and it still counts there for a verifier on first contact, or one that has not verified the entry at sequence 12, when that verifier is shown a chain that ends before sequence 12
+- THEN at sequence 13 or later that receipt is not a settlement record for any verifier; at sequence 12, or at an earlier sequence whose predecessor state names the old key, it settles nothing that counts for a verifier that has verified the entry at sequence 12, to which the replacement as a rival is retired evidence and is ignored; and for a verifier on first contact, or one that has not verified the entry at sequence 12, that is shown a chain that ends before sequence 12, the old exit key is still in office at the end of that chain, so the replacement as a rival counts there when it also passes the rest of the second check, and is retired evidence when that chain has left too few of its approvals live or has left its proposer without the key that proposed it
 
 #### Scenario: Past quorum signs at an old sequence
 - GIVEN owner keys that met the `policy` rule in the state at sequence 4 and were removed at sequence 9, and the witness key that state names
@@ -292,12 +293,17 @@ stored tip:
   live approvals are counted. An approval is live for a rule when, in that
   state, its member is a member, holds the key that signed, and holds the
   rule's role. Each rule's role and the number of members it needs are still
-  those of the state before the rival. The other signatures by old keys that the rival needed SHALL
-  still be held in that state: the key of the member that proposed it SHALL
-  still be a key of that member, and where the rival is a roster entry that
-  gives a member a role, that member's consent SHALL be given again counting
-  only a key the rival adds to the member and an old key the member still
-  holds. A signature the rival did not need does not retire it. A rival that fails
+  those of the state before the rival. The other signatures the rival needed SHALL still be
+  supplied in that state. The key of the member that proposed it SHALL still be
+  a key of that member, and no role is asked of the proposer. Where the rival
+  is a roster entry that gives a member a role, the consent of each such member
+  SHALL be given again, counting two kinds of signature and no other: one by a
+  key the rival adds to that member, and one by an old key that the rival
+  leaves with that member and that the member still holds in that state. The
+  rival is retired for want of a consent only when no signature of either kind
+  supplies it. A signature by an added key is not tested against that state.
+  The member need not still hold the role it gained. A signature the rival did
+  not need, by an old key that is no longer held, does not retire it. A rival that fails
   any of the three parts is retired evidence and SHALL be ignored: it is not a second settlement record,
   it does not establish an unreadable entry, the bundle is not rejected for it,
   and nothing is stored for it. A rival whose parent is the chain's last settled entry
@@ -531,7 +537,7 @@ here.
 
 - GIVEN a settled group entry at one sequence and an approved sibling there that was never settled
 - WHEN a key admissible for the sibling signs a receipt for it dated before its expiry
-- THEN a verifier that is given both settled entries in one bundle whose chain reaches its stored record, and verifies them in one call, reports a conflict and freezes at the predecessor, unless one of them, carried as a rival, is retired evidence to it because the bundle's chain has since replaced the key that signed its receipt, left too few of its approvals live, or left its proposer without the key that proposed it, and a verifier that is shown them only in separate bundles does not freeze and keeps to the chain of its tip
+- THEN a verifier that is given both settled entries in one bundle whose chain reaches its stored record, and verifies them in one call, reports a conflict and freezes at the predecessor, unless one of them, carried as a rival, is retired evidence to it under the second check of "Collective control evidence", and a verifier that is shown them only in separate bundles does not freeze and keeps to the chain of its tip
 
 #### Scenario: Handoff in two entries
 

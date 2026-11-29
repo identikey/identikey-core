@@ -30,4 +30,8 @@ Out of scope, not owed here:
 - The protocol standard's own amendment for finding F6. Done in identikey-protocol at `f2e361f`, not here.
 - A group profile that gives an exclusive transfer of control. None is defined.
 - [x] Third part of the second check (protocol `1d94d23`, from the standard's own review; pin now `9259729`). Done 2026-11-29: "Full governance handoff" (Historical receipt authority), "Collective control evidence" (the second-check bullet), the Conflict bullet and its scenario, ADR amendment item 5, and the design's summaries name the proposer's key and a consent given with an old key beside the receipt key and the approvals. No other text changed.
-- [ ] Fresh advise after preparation, on the text as revised for the third part of the second check (standard at 9259729).
+- [x] Advise on the third part at core `6a890a5` by `astra-arch-review`: send-back, three required changes (`reviews/2026-11-29-advise-6.md`). The D1 status edits passed.
+- [x] R1 (advise 2026-11-29, contract/security semantics): consent eligibility and sufficiency made exact in "Collective control evidence": a key the rival adds to the member, or an old key the rival leaves with the member and that the member still holds; retired only when neither supplies it; added keys not tested; the role not required. "Full governance handoff", ADR item 5 and the design defer to or restate that test.
+- [x] R2 (advise 2026-11-29, scenario correctness): "Late receipt on an abandoned sibling" now says "unless ... retired evidence to it under the second check", with no list of causes.
+- [x] R3 (advise 2026-11-29, scenario correctness): "Exit key replaced" separates the exit key being in office from the rival counting, and the design says two exits do not themselves retire each other but later entries can.
+- [ ] Fresh advise after preparation, on the text with R1 to R3 written in (standard at 9259729).
