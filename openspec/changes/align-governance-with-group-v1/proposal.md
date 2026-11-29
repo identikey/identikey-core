@@ -8,9 +8,9 @@
 `docs/standards/identikey-group-v1.md`, folded there on 2026-11-27 with
 its change `add-governed-groups` (`086a0e0`) and amended on 2026-11-28
 (`f2e361f`, `b3f8892`, `12dbfef`, `eaff0e7`, `657c5ae`, `1dec1d3`) and
-on 2026-11-29 (`9a82bc3`, key retirement and the roles limit; `f069aac`,
-wording only).
-This change adopts it as it stands at `f069aac`. Anchors: that standard's §16 and §16.1; the
+on 2026-11-29 (`9a82bc3`, key retirement and the roles limit; `f069aac`
+and `0e3e662`, wording only).
+This change adopts it as it stands at `0e3e662`. Anchors: that standard's §16 and §16.1; the
 archived protocol design, sections "Identifier" and "Map to the core
 governance contract"; `openspec/specs/keyspace-governance/spec.md` (blob
 `7164e54`); `docs/ARCHITECTURE.md` ADR-013. Outcome: revision of an
@@ -20,7 +20,7 @@ accepted contract. Revised 2026-11-28 after the advise send-back
 `reviews/2026-11-28-advise-3.md` (M1, M2), and accepted in
 `reviews/2026-11-28-advise-4.md` at core `fd6c750`, against the standard
 at `1dec1d3`. Revised 2026-11-29 for the standard's key-retirement rule
-at `9a82bc3` and `f069aac`. That accept does not cover the revised text, so a fresh
+at `9a82bc3`, `f069aac`, and `0e3e662`. That accept does not cover the revised text, so a fresh
 advise is owed.
 Authority: none. The user's decisions are in the
 protocol change's `steer.md`, and the decision of 2026-11-29 on key

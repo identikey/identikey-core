@@ -17,9 +17,13 @@ same day at `f069aac`. That second commit changes no rule. It defines
 example concrete, restores "they need no witness" and the sentence that
 an exit receipt does not establish an unreadable entry, and says in the
 §16 row that a roster handoff does not replace the exit key. Each point
-came from this change's revision or from the verifier's. Section numbers
-and quotations below are of the standard as it stands at `f069aac`, the
-revision this change adopts, except where a passage says it records an earlier revision. Its
+came from this change's revision or from the verifier's. A third commit,
+`0e3e662`, is wording again, from the independent checker: the second
+check reads the chain of the bundle in hand, so a verifier with no record
+that is given the whole log also ignores an old key's rival; an unreadable
+entry is never a settled entry of the chain; several rivals may extend a
+chain. Section numbers and quotations below are of the standard as it
+stands at `0e3e662`, the revision this change adopts, except where a passage says it records an earlier revision. Its
 §16 maps each of the sixteen requirements in
 `openspec/specs/keyspace-governance/spec.md` to what the standard does,
 and names four that need a core amendment. This change amends those four
