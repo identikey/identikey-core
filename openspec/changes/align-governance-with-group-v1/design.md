@@ -10,9 +10,16 @@ This change was first written against protocol commit `086a0e0`
 (2026-11-27). The standard was then amended on 2026-11-28 at `f2e361f`,
 and again at `b3f8892`, `12dbfef`, `eaff0e7`, `657c5ae`, and `1dec1d3`.
 It was amended once more on 2026-11-29 at `9a82bc3`, for key retirement
-(§9.2) and the roles limit (§5.4). Section numbers and quotations below
-are of the standard as it stands at `9a82bc3`, the revision this change
-adopts, except where a passage says it records an earlier revision. Its
+(§9.2) and the roles limit (§5.4), and its wording was tightened the
+same day at `f069aac`. That second commit changes no rule. It defines
+"has verified" by the stored tip, names the extending-rival exception to
+"refused for the tip", says which approvals can be live, makes the §9.2
+example concrete, restores "they need no witness" and the sentence that
+an exit receipt does not establish an unreadable entry, and says in the
+§16 row that a roster handoff does not replace the exit key. Each point
+came from this change's revision or from the verifier's. Section numbers
+and quotations below are of the standard as it stands at `f069aac`, the
+revision this change adopts, except where a passage says it records an earlier revision. Its
 §16 maps each of the sixteen requirements in
 `openspec/specs/keyspace-governance/spec.md` to what the standard does,
 and names four that need a core amendment. This change amends those four
@@ -208,8 +215,9 @@ One sentence in the amended text was first written as my own reading of
 state, "needs no witness" to settle a witness-only replacement there. The
 standard at `1dec1d3` said it in so many words, in the example of §9.2,
 and the second review confirmed the sentence and said to retain it. At
-`9a82bc3` that example is rewritten and those words are gone. The
-sentence now rests on §9.4: an exit receipt is the settlement record of a
+`9a82bc3` that example was rewritten and those words were gone, and at
+`f069aac` they are back in §9.2 ("With X they need no witness"). The
+sentence also rests on §9.4: an exit receipt is the settlement record of a
 witness-only replacement that the `policy` rule approved, and, of a
 verifier that has not verified the relevant changes, "the holder of the
 exit key and those keys can freeze the group or start another chain
@@ -460,7 +468,7 @@ Each row of the §16 map was read against the living requirement text.
 |---|---|---|
 | Explicit selectable governance | Implemented | Holds, if "a governance-capable keyspace" is read as the group. See F1. |
 | Exact transition authorization | Implemented | Holds except for "keyspace", which a group signature cannot bind because there is none. See F1. The protocol domain is bound by the `kind` inside the signed content, not by a label on the member signature. |
-| Full governance handoff | Implemented for roster and policy, for the entries after the handoff. The outgoing keys are retired for each verifier when it verifies the handoff, and a verifier on first contact, or one that has not verified the handoff, is still exposed to them (§9.2). | The row read "Implemented for roster and policy" at `086a0e0`, was widened at `f2e361f` to say the outgoing keys keep their power over the earlier sequences, and was rewritten at `9a82bc3` for key retirement. It now says "No group key exists, so no key has to be destroyed", which still does not answer for the exit key: a roster handoff does not replace it. Amended as a fifth requirement. See F2 and F6. |
+| Full governance handoff | Implemented for roster and policy, for the entries after the handoff. The outgoing keys are retired for each verifier when it verifies the handoff, and a verifier on first contact, or one that has not verified the handoff, is still exposed to them (§9.2). | The row read "Implemented for roster and policy" at `086a0e0`, was widened at `f2e361f` to say the outgoing keys keep their power over the earlier sequences, and was rewritten at `9a82bc3` for key retirement. It says "No group key exists, so no key has to be destroyed", and since `f069aac` it also says that a roster handoff does not replace the exit key and that ending the outgoing holders' exit path takes a `group.policy` entry naming another. Amended as a fifth requirement. See F2 and F6. |
 | Optional predeclared recovery | Restricted | Holds. |
 | Conflict and settlement semantics | Implemented | Holds, with one group reading. The standard's freeze is permanent for a verifier that has stored it, which the core text allows. A group conflict is two settled entries in one bundle whose chain has the verifier's stored tip, verified in one call, and a rival that is retired evidence is not one of them (§9.2, §9.3, §14.1). Shown in separate bundles they do not freeze. The core text says two records freeze, so the added requirement gives the group reading. |
 | Stable collective XID | Core amendment | Holds. The amended text keeps a permanent freeze (§9.3) apart from a root that cannot be recovered (§8.7). |
@@ -598,6 +606,10 @@ Second, the requirement ends "Retained full private keys SHALL be retired
 through verifiable key rotation where exclusive control changes." The map
 answered "No group key exists, so no key is retired", and since
 `9a82bc3` answers "No group key exists, so no key has to be destroyed."
+Since `f069aac` the row adds: "A roster handoff does not replace the exit
+key. A handoff that is to end the outgoing holders' exit path names
+another exit key in a `group.policy` entry." That is the point this
+finding makes, now in the standard's own map.
 The exit key is a
 whole private key held by the owners (§9.4). When the owners change, the
 standard does not require a new exit key. The reviewer ruled that the
