@@ -1,8 +1,10 @@
 # guild-keyspaces
 
 Living truth for identikey-keys mapping onto identikey-protocol
-`identikey-keyspace-v1` (product word **guild**, protocol word
-**keyspace**). Folded from `add-guild-keyspaces` (2026-09-11),
+`identikey-keyspace-v1`. Lightning Mesh screens label a keyspace a
+**guild**. A keyspace is a shared-key lineage. The governed identity
+the word guild also names is a group (`identikey-group-v1`), which this
+capability does not implement. Folded from `add-guild-keyspaces` (2026-09-11),
 `add-keyspace-runtime` (2026-09-15), `add-access-node-wrap`
 (2026-09-15), and `add-held-encapsulation-key` (2026-10-21).
 Protocol `PublicKey.alg` `x25519` landed as identikey-protocol

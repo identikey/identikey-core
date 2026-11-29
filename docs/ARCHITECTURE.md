@@ -1116,6 +1116,13 @@ encapsulation key, not Sign+Auth.
    identifier in any implementation node under this capability.
 3. identikey-oidc changes in this area are reviewed against "no `guilds` claim" before merge.
 
+**Amended 2026-11-28.** "Guild" in this ADR means the keyspace that Lightning Mesh
+screens label a guild. A governed group (identikey-protocol `identikey-group-v1`),
+which the product word guild also names, is a different object. It binds no keyspace
+and holds no secret, and this ADR does not describe it. Decided by the user on
+2026-11-28: groups and keyspaces had been spoken of as one thing, and are now told
+apart.
+
 ---
 
 ## ADR-013: Keyspace governance is pluggable; settlement, freshness, and consumption are distinct ✅ Decided 2026-09-24
