@@ -1,7 +1,7 @@
 # Tasks
 
 - [ ] ASK: the user reads `proposal.md`, the delta, `design.md`, and `adr-013-amendment.md`. The banner stays PENDING until then.
-- [ ] ASK: the user answers D1 to D6 in `design.md`, "Decisions for the user". Record each answer in a `steer.md` in this directory.
+- [x] ASK: the user answers D1 to D6 in `design.md`, "Decisions for the user". Record each answer in a `steer.md` in this directory. Done: D1 to D3, D5 and D6 on 2026-11-28, and D4 confirmed on 2026-11-30 (`steer.md`).
 - [x] Carried out D1 as "add", as the author's proposal pending the user's confirmation (2026-11-28, on the coordinator's instruction). "The governed actor may be a group" is in the delta under `## ADDED Requirements`, `proposal.md` says why, and the replacement for the living spec's opening paragraph is in `design.md` under F1. The ASK box above stays open. If the user says no, remove the requirement and the paragraph and record where the follow-up is tracked.
 - [ ] At fold, the folder replaces the living spec's opening paragraph with the text in `design.md` under F1 and fills in `<fold date>`. Owed only if the user confirms D1. Stays open until fold.
 - [x] Carried out D4 as "amend", as the author's proposal pending the user's confirmation (2026-11-28, on the reader's recommendation in `reviews/2026-11-28-advise.md` and the coordinator's instruction). "Full governance handoff" is pasted whole into the delta as a fifth MODIFIED requirement, narrowed for the group profile, and stamped. The ASK box above stays open. If the user says no, the alternative the reader named is a separately specified stronger profile before any exclusive transfer is claimed.

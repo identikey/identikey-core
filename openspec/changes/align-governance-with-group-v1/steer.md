@@ -1,6 +1,6 @@
 # steer align-governance-with-group-v1
 
-**When.** 2026-11-28, and 2026-11-29 for D4 and the conflict limit
+**When.** 2026-11-28, 2026-11-29 for D4 and the conflict limit, and 2026-11-30 for the confirmation of D4
 **Depth.** standard
 
 The decisions D1 to D6 are set out in `design.md`, "Decisions for the
@@ -44,10 +44,18 @@ user". This file records the answers.
     one call, where the bundle's chain has the verifier's stored tip. A
     rival that is retired evidence does not count.
 
-  Both follow from the user's decision on the standard. The user has
-  not separately read the revised core text. The reader's accept at
-  `fd6c750` was of the text before this revision and does not cover it.
-  The change stays PENDING.
+  Both follow from the user's decision on the standard. The reader's
+  accept at `fd6c750` was of the text before this revision; the text
+  with the four-part second check was accepted at `cffad7b`
+  (`reviews/2026-11-29-advise-8.md`).
+- D4 and the stored tip, user, 2026-11-30: "yes, confirming all those
+  recs." Asked whether to rule on D4 separately or let it stand as
+  following from the retirement decision, the user confirmed it as
+  carried out ("amend"). In the same answer the user confirmed the
+  stored tip on the standard (ruling A2 in identikey-protocol's
+  `add-group-verifier`, folded there at `884c600`). The user has not
+  yet said they have read the revised core text, so the change stays
+  PENDING.
 
 ## Not decided
 
