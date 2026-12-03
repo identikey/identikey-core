@@ -1,0 +1,81 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-quf-5-wallet-history",
+  "node_id": "identikey-core-quf.5",
+  "change_id": "add-native-wallet-history",
+  "capability": "native-wallet-history",
+  "role": "worker",
+  "requester": {
+    "id": "agt-quf-orchestrator",
+    "kind": "group",
+    "harness": "codex",
+    "interface": "gpt-6-astra",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-quf-orchestrator"
+    }
+  },
+  "assignee": {
+    "id": "agt-quf-builder-5",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok-4.7-build-fast",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-quf-builder-5"
+    }
+  },
+  "goal": "- Goal: Extend the existing local wallet into a durable identity with authorized operational device key and exportable history.\n- Landing: add-native-wallet-history\n- Capability: native-wallet-history (new unless mapped to an existing capability during change preparation)\n- Rigor: architecture\n- Depends on: identikey-core-quf.4\n- Repository: identikey-desktop\n- Assumptions: Provisional: reuse wallet.rs from 6617339. Create genesis after inception rules are pinned, obtain control-key signatures by explicit wallet unlock, persist exact records/signatures/head and selected device identity, never silently switch to another signer. Publish-ready public bundle excludes secrets. Provide local export/restore and tested operational replacement without full key-management UI. Coordinate interrupted writes and lock behavior; existing public unlocked metadata is not a signer.\n- Group: human-gate\n- Members / roles: human Duke; conductor current thread; worker grok-fast-implement; fresh independent architecture reader; complementary wallet/store lanes form a weave after verifier lands\n- Density: standard (registry baseline raised for protocol/auth/schema blast)\n- Surface: packet-only\n- Assignee: grok-fast-implement (grok-4.7-build-fast, reasoningEffort medium), user routing preference 2026-12-03; Fable claude-fable-5-2 medium for initial architecture\n- Consult: existing Fable consult incorporated in docs/native-self-custody.md; another consult only if new evidence changes the plan\n- Architecture: review-pair; initial protocol/schema/durability draft Fable medium; gating reader selected by vary-reader at preparation, skipping final author's vendor (Astra for Fable-authored contract, Fable for OpenAI-authored contract). Consultation is not acceptance.\n- Activation: needs human; planning only, no implementation grant\n- Acceptance: Desktop restart preserves XID and authorized device key; reloading export preserves verification bytes; interrupted creation cannot overwrite existing wallet or invent a replacement identity; replacement proof rejects the old device in the shared verifier.\n- Status of contract: provisional; detailed contract prepared only after upstream artifacts land\n- Spike: native-wallet-history-commit: the chosen wallet/history persistence protocol preserves key and head consistency across crash/restart \u2014 unverified (medium; no synthesis or failure-injection artifact yet; verify just in time after protocol landing)\n\nConsume accepted protocol 1da223a and release policy. Deliver durable wallet/control signing/device binding with crash safety; live cross-host publication/restore proof is quf.7 integration, fail closed until that dependency is available.",
+  "anchors": [
+    {
+      "symbol": "openspec/changes/add-native-identity-authority/design.md",
+      "invariant": "Accepted authority contract c7ea352 and r2 handoffs."
+    },
+    {
+      "symbol": "openspec/changes/update-native-custody-release-policy/design.md",
+      "invariant": "Accepted release policy; real-signature next/handoff evidence closes zan.5."
+    }
+  ],
+  "acceptance": {
+    "kind": "journey",
+    "journey": "Desktop restart preserves XID and authorized device key; reloading export preserves verification bytes; interrupted creation cannot overwrite existing wallet or invent a replacement identity; replacement proof rejects the old device in the shared verifier."
+  },
+  "out_of_scope": [
+    {
+      "item": "protocol verifier changes, core store, browser login, real resolver integration or deployment",
+      "tracked_as": "quf.6-.9; report upstream API deficiencies to parent"
+    }
+  ],
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "openspec/changes/add-native-wallet-history",
+      "groups/identikey-core-quf.5",
+      "../identikey-desktop/src-tauri/src/wallet.rs",
+      "../identikey-desktop/src-tauri/src/native_history.rs",
+      "../identikey-desktop/src-tauri/src/identity.rs",
+      "../identikey-desktop/src-tauri/src/lib.rs",
+      "../identikey-desktop/src-tauri/Cargo.toml",
+      "../identikey-desktop/src-tauri/Cargo.lock",
+      "../identikey-desktop/src/lib/identity.ts",
+      "../identikey-desktop/src/routes/+page.svelte"
+    ],
+    "do_not": [
+      "fold",
+      "push",
+      "deploy",
+      "edit shared docs or living specs",
+      "touch another lane or lease"
+    ]
+  },
+  "load_class": "intention-critical",
+  "rigor": "architecture",
+  "density": "standard",
+  "surface": "packet-only",
+  "inherited": [
+    "User retained pre-rotation support gate; enable only with successor separation and recovery.",
+    "Source shape governs: J1 first release; J5 not offered; J2-J4 and J6-J8 separate future work.",
+    "Parent validated accepted authority hashes and closed quf.1.",
+    "Exact-path local commits; no push/deploy."
+  ]
+}

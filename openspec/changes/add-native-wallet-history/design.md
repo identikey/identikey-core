@@ -1,0 +1,29 @@
+# Design: native wallet history
+
+The architecture is `groups/identikey-core-quf.5/design-draft.md` (Fable, FACT14 folded in). This file is the contract the implementation follows. It does not reopen pre-rotation enablement.
+
+## Locks
+
+**Decided.** Validity, freshness, and readiness are three states. `NativeState` acceptance is validity only. An unpublished local genesis is a candidate and is not login-ready. A publication receipt is shown to the person and is never an input.
+
+**Decided.** `FreshnessPort` reads the host set only from the document the held head commits to, enforces the accepted K=2 policy, and returns full record bytes. The wallet replays those bytes. There is no bare digest and no freshness flag. Freshness is a private value used once inside the lock and is not stored.
+
+**Decided.** Consequential actions (device replacement, treating the history as current, the first act after restore) require that value. Creating a candidate, exporting bytes, and restoring into an empty directory do not. Restore never overwrites an existing wallet and never makes a head current.
+
+**Decided.** The wallet never constructs `next`. A found `next` is copied unchanged. Rotate, add ML-DSA-87, and handoff are refusals.
+
+**Decided.** One history file, `identikey-native-history/1`, holds the exact records, signatures, and head. No second local store and no database in this node. quf.6 stores those same record bytes in the OP's existing database.
+
+**Decided (F1-A).** No creation journal. A crash between the wallet file and the history file leaves `needs-genesis`, finished by an explicit passphrase command. Genesis is deterministic. Layout B (a journal promoted without a passphrase) is not built. The parent can still reverse this before implementation lands.
+
+**Decided (F2-a), returned with the draft.** A genesis with no document declares no hosts. `FreshnessPort` then returns `NoDeclaredHosts`, and release policy D5 gives an empty set no later way to add hosts. That identity stays a candidate. This node accepts validated document bytes so quf.7 can declare hosts at genesis without a format change. It does not amend the policy. Finish-setup on a wallet from desktop `42d8fd7` before quf.7 lands must leave the identity a candidate, not a login-ready genesis without a document.
+
+**Decided.** Controlled adapters prove only fail-closed behavior. Live network claims are quf.7 evidence.
+
+## Spike
+
+`native-wallet-history-commit` runs before the rest of the persistence design is treated as settled. It must kill or drop a stand-in between the wallet write and the history write, and it must run two creators at once. Restart shows one identity and a verifier-accepted head, or `needs-genesis` without a second identity. A test that only renames files in the same process is not this spike.
+
+## Upstream, not this commit
+
+U1–U5 in the draft. The desktop carries a small canonical codec guarded by a trial `observe` before any write. No protocol change in this node.
