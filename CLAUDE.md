@@ -237,6 +237,29 @@ means. Tests need real Postgres:
 `crates/identikey-server/src/group_approval_tests.rs` has one test per
 scenario of the delta, under its name.
 
+Group journey (`identikey-core-rd3.6`): `scripts/group-journey.sh` runs
+a governed group end to end on this machine and exits non-zero on any
+failure. It builds `identikey-server` and `ikey` (from
+`../identikey-protocol`, or `IDENTIKEY_PROTOCOL`) into this repository's
+`target/`, then starts two throwaway servers on free loopback ports, each
+with its own new database (`identikey-journey-<pid>-a` and `-b`, migrated
+by the server at boot), data dir, and wrap key. Server A has the
+registrar, witness, approval, and dev flags on; server B is only a witness,
+the one the group moves to. The script makes a hosted account with
+`POST /signup` and an `ikey` wallet. Then it founds a group whose owner
+seat holds the managed key and a self-held key (the managed key signs the
+founding through `/group-approval`), adds a member, and has that member
+propose a grant that the managed key approves (signature posted to the
+registrar). The test reads `independent` for that group. The group leaves
+witness A by the exit path with self-held keys only, and B admits it.
+A second group whose only owner key is managed reads `dependent`, and
+`ikey group verify` accepts with a fresh head from B. It drops both
+databases and the temp dir on exit (`JOURNEY_KEEP=1` keeps the dir).
+It needs Postgres as `$PGUSER` (default `$USER`) with `CREATEDB`, plus
+`jq`, `python3`, and `openssl`. It takes about 20 s once built.
+`JOURNEY_NO_BUILD=1` skips cargo. The helper `scripts/group-journey.py`
+(stdlib only) drives begin, `finish/dev`, and retrieve.
+
 Production OP origin (ADR-004): `https://auth.identikey.me`
 (issuer, WebAuthn RP ID, `WEBAUTHN_EXPECTED_ORIGIN`). Discovery:
 `https://auth.identikey.me/.well-known/openid-configuration`.
