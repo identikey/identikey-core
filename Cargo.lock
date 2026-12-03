@@ -1657,10 +1657,14 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "identikey-auth"
 version = "0.1.0"
-source = "git+https://github.com/identikey/identikey-protocol.git?branch=main#25d17a048c6490926d540029edc65c2cccbca60b"
+source = "git+https://github.com/identikey/identikey-protocol.git?rev=1da223aaea47bb40494d1a5f902a0e959a033b4a#1da223aaea47bb40494d1a5f902a0e959a033b4a"
 dependencies = [
+ "bc-components",
+ "bc-envelope",
+ "bc-xid",
  "blake3",
  "bs58",
+ "dcbor",
  "ed25519-dalek",
  "fips204",
  "p256",
@@ -1674,7 +1678,7 @@ dependencies = [
 [[package]]
 name = "identikey-group"
 version = "0.1.0"
-source = "git+https://github.com/identikey/identikey-protocol.git?branch=main#25d17a048c6490926d540029edc65c2cccbca60b"
+source = "git+https://github.com/identikey/identikey-protocol.git?rev=1da223aaea47bb40494d1a5f902a0e959a033b4a#1da223aaea47bb40494d1a5f902a0e959a033b4a"
 dependencies = [
  "blake3",
  "dcbor",
@@ -1686,7 +1690,7 @@ dependencies = [
 [[package]]
 name = "identikey-group-client"
 version = "0.1.0"
-source = "git+https://github.com/identikey/identikey-protocol.git?branch=main#25d17a048c6490926d540029edc65c2cccbca60b"
+source = "git+https://github.com/identikey/identikey-protocol.git?rev=1da223aaea47bb40494d1a5f902a0e959a033b4a#1da223aaea47bb40494d1a5f902a0e959a033b4a"
 dependencies = [
  "bs58",
  "dcbor",
@@ -1754,7 +1758,7 @@ dependencies = [
 [[package]]
 name = "identikey-log"
 version = "0.1.0"
-source = "git+https://github.com/identikey/identikey-protocol.git?branch=main#25d17a048c6490926d540029edc65c2cccbca60b"
+source = "git+https://github.com/identikey/identikey-protocol.git?rev=1da223aaea47bb40494d1a5f902a0e959a033b4a#1da223aaea47bb40494d1a5f902a0e959a033b4a"
 dependencies = [
  "bc-components",
  "bc-envelope",

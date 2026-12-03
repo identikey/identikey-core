@@ -79,6 +79,7 @@ pub mod forgejo_binding;
 pub mod group_approval;
 pub mod keyspace;
 pub mod managed_challenge;
+pub mod native_authority;
 pub mod privilege;
 pub mod resolve;
 pub mod rung;

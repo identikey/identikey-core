@@ -1,0 +1,77 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-quf-6-authority-store",
+  "node_id": "identikey-core-quf.6",
+  "change_id": "add-native-authority-store",
+  "capability": "native-authority-store",
+  "role": "worker",
+  "requester": {
+    "id": "agt-quf-orchestrator",
+    "kind": "group",
+    "harness": "codex",
+    "interface": "gpt-6-astra",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-quf-orchestrator"
+    }
+  },
+  "assignee": {
+    "id": "agt-quf-builder-6",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok-4.7-build-fast",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-quf-builder-6"
+    }
+  },
+  "goal": "- Goal: Persist and resolve native authority without holding a managed user signing key.\n- Landing: add-native-authority-store\n- Capability: native-authority-store (new unless mapped to an existing capability during change preparation)\n- Rigor: architecture\n- Depends on: identikey-core-quf.4\n- Repository: identikey-core\n- Assumptions: Provisional: consume shared verifier to ingest genesis/successors and store canonical records, signatures, accepted checkpoint and conflict state durably. Enforce predecessor compare-and-append, idempotency and transaction ordering. Native account has no managed signing material. Current-auth lookup checks operational privilege/validity/revocation against accepted state. Avoid root-signed session-proof dependency and do not silently make the direct-token URN grant a prerequisite.\n- Group: human-gate\n- Members / roles: human Duke; conductor current thread; worker grok-fast-implement; fresh independent architecture reader; complementary wallet/store lanes form a weave after verifier lands\n- Density: standard (registry baseline raised for protocol/auth/schema blast)\n- Surface: packet-only\n- Assignee: grok-fast-implement (grok-4.7-build-fast, reasoningEffort medium), user routing preference 2026-12-03; Fable claude-fable-5-2 medium for initial architecture\n- Consult: existing Fable consult incorporated in docs/native-self-custody.md; another consult only if new evidence changes the plan\n- Architecture: review-pair; initial protocol/schema/durability draft Fable medium; gating reader selected by vary-reader at preparation, skipping final author's vendor (Astra for Fable-authored contract, Fable for OpenAI-authored contract). Consultation is not acceptance.\n- Activation: needs human; planning only, no implementation grant\n- Acceptance: Real-Postgres restart/concurrency checks show one accepted transition, no stale-authority login after revocation wins, durable conflicts, idempotent retry, and absence of managed user private material. Failed writes cannot publish an accepted head.\n- Status of contract: provisional; detailed contract prepared only after upstream artifacts land\n\nConsume protocol 1da223a accepted runtime, authority c7ea352 and release e4166f0. Implement durable native authority store with transaction API for resolver/browser downstream. Native genesis cannot migrate a hosted XID.",
+  "anchors": [
+    {
+      "symbol": "openspec/changes/add-native-identity-authority/design.md",
+      "invariant": "Accepted authority contract c7ea352 and r2 handoffs."
+    },
+    {
+      "symbol": "openspec/changes/update-native-custody-release-policy/design.md",
+      "invariant": "Accepted release policy; real-signature next/handoff evidence closes zan.5."
+    }
+  ],
+  "acceptance": {
+    "kind": "journey",
+    "journey": "Real-Postgres restart/concurrency checks show one accepted transition, no stale-authority login after revocation wins, durable conflicts, idempotent retry, and absence of managed user private material. Failed writes cannot publish an accepted head."
+  },
+  "out_of_scope": [
+    {
+      "item": "protocol source, desktop source, browser UI/HTTP, deployment/fold",
+      "tracked_as": "quf.5/.7-.9"
+    }
+  ],
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "openspec/changes/add-native-authority-store",
+      "groups/identikey-core-quf.6",
+      "crates/identikey-keys",
+      "Cargo.toml",
+      "Cargo.lock",
+      ".sqlx"
+    ],
+    "do_not": [
+      "fold",
+      "push",
+      "deploy",
+      "edit shared docs or living specs",
+      "touch another lane or lease"
+    ]
+  },
+  "load_class": "intention-critical",
+  "rigor": "architecture",
+  "density": "standard",
+  "surface": "packet-only",
+  "inherited": [
+    "Protocol 1da223a accepted; real signatures and limits.",
+    "Native vs hosted authority-mode collision must refuse both directions.",
+    "Same-computer J1 only; future passkeys do not authorize control.",
+    "Use real Postgres and existing MIGRATOR; never destructive DB reset."
+  ]
+}

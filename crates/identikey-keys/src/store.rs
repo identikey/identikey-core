@@ -35,6 +35,8 @@ pub enum StoreError {
     NotManagedRung(CustodyRung),
     #[error("document does not match the requested rung")]
     DocumentRungMismatch,
+    #[error("this XID is already enrolled under another authority mode")]
+    AuthorityModeCollision,
     #[error("XID document: {0}")]
     Document(String),
     #[error(transparent)]
@@ -75,6 +77,15 @@ pub struct SshGitInsert<'a> {
 #[derive(Clone)]
 pub struct KeysStore {
     pool: PgPool,
+}
+
+fn authority_mode_collision(err: sqlx::Error) -> StoreError {
+    match &err {
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("IKA01") => {
+            StoreError::AuthorityModeCollision
+        }
+        _ => StoreError::Sql(err),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -307,7 +318,8 @@ impl KeysStore {
         let mut tx = self.pool.begin().await?;
         sqlx::query!("INSERT INTO accounts (xid) VALUES ($1)", xid_bytes)
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(authority_mode_collision)?;
         sqlx::query!(
             "INSERT INTO custody_records (xid, rung, xid_document, managed_key_blob)
              VALUES ($1, $2, $3, $4)",
@@ -362,7 +374,8 @@ impl KeysStore {
         sqlx::query("INSERT INTO accounts (xid) VALUES ($1)")
             .bind(xid_bytes)
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(authority_mode_collision)?;
         sqlx::query(
             "INSERT INTO custody_records
                 (xid, rung, xid_document, managed_key_blob, encapsulation_key_blob)
