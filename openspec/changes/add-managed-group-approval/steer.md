@@ -70,6 +70,16 @@ and is recorded here so nobody is surprised:
   result is approved or open. This is more checking than DECISION 13
   asked for and no less: the checks before consent are still run.
 
+## After the first advise
+
+The reader sent the contract back at `2626253` with three required
+changes (`reviews/2026-12-02-advise.md`), none of which reopens
+DECISION 13. Taken as written: a bare entry's proposer must be an old
+key and the verifier's signature-independent checks run before consent;
+the founding and bare-entry paths through finish are spelled out; the
+storage statement says what is bounded (live attempts, one bundle) and
+what is not (the rate, the row).
+
 ## Open for the orchestrator
 
 Nothing blocks. One fact for the journey (rd3.6) and the protocol

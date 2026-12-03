@@ -117,7 +117,12 @@ B10 in order, answering with the first that fails:
    open, or fails as `actor-not-signer` while the entry's `actor` is
    K. An approved entry is refused (`already-approved`), and any other
    result is refused (`entry-rejected`, with the verifier's reason).
-   For bare entry bytes: the entry's `actor` is K (`actor-not-key`).
+   For bare entry bytes, in this order: the entry's `actor` is K
+   (`actor-not-key`); K is a key of the roster before the entry, or
+   of the founding roster for a founding entry (`actor-not-member`);
+   and the verifier's check of the entry with no keys stops at the
+   count of keys against signatures and at nothing earlier
+   (`entry-rejected`, with the verifier's reason).
 10. **B10.** The account has fewer than 8 unfinished attempts whose
     expiry is after the clock (`too-many-attempts`), and one attempt
     row is stored.
@@ -127,14 +132,22 @@ the entry bytes, the entry hash, the `sign_digest`, K, the proof kind,
 a 32-byte nonce made by the server at begin, the verifier commitment,
 `iat`, and `exp`, where `exp` is the earlier of 300 seconds after
 `iat` and the entry's `exp`. The table SHALL refuse an update that
-changes any of them, and any update of an attempt that has ended.
+changes any of them, any update of an attempt that has ended, and any
+update that does not end the attempt.
+
+No request SHALL delete an attempt. The limit of 8 is on attempts that
+are unfinished and unexpired at one moment; this change SHALL NOT be
+described as limiting the rate at which attempts are stored.
 
 The OP SHALL sign as proposer: an entry whose `actor` is K and that K
-has not signed SHALL be admitted by the rules above. When it does, the
-checks the verifier has not run before consent are steps 5 and 6 of
-§14, and for bare entry bytes every step, of which B4 to B8 repeat
-steps 1 and 2, the reading of the body, the actor's membership, and
-the comparison of step 7. The OP's signature SHALL NOT be presented,
+has not signed SHALL be admitted by the rules above, and only when K
+is a key of the roster before the entry (of the founding roster, for a
+founding entry). Before consent the verifier SHALL have run, on a
+`Proposal`, steps 1 to 3 of §14 and all of step 4 but the test that
+the actor has signed, and on bare entry bytes steps 1 to 3 and the
+limits of step 4 that do not depend on a signature. In neither case
+has the verifier run steps 5, 6, or 7 before consent; the OP's own
+comparison at B6 stands in for step 7. The OP's signature SHALL NOT be presented,
 on the page or in any answer, as a claim that the entry will be
 approved or will settle.
 
@@ -225,6 +238,21 @@ that this chain is the group's current one.
 - WHEN a client begins with A's XID and `entry` the bare entry bytes of E1, whose `actor` is Kb
 - THEN the answer is `actor-not-key` and no row is stored
 
+#### Scenario: Bare entry proposed by a key the entry adds
+- GIVEN account C at C2 with a passkey and operational key Kc, and Rc, a `group.roster` entry of G with parent E0, sequence 1, `set` adding a member with member XID C's account XID, role `owner`, and key Kc, `actor` Kc, an `exp` one hour after the test's clock, and `state` the digest of the resulting state, as bare entry bytes
+- WHEN a client begins with C's XID, G, `entry` Rc, G's log, and proof `a3`
+- THEN the answer is `actor-not-member` and no row is stored
+
+#### Scenario: Bare founding entry over a limit
+- GIVEN F9k, a founding entry like F0 of the next scenario but whose one member holds nine keys, Ka among them, with `state` the digest of that roster and policy, as bare entry bytes, and its XID as group
+- WHEN a client begins with A's XID, that group, `entry` F9k, no bundle, and proof `a3`
+- THEN the answer is `entry-rejected` with reason `limit-member-keys`, no row is stored, and the blob was not opened
+
+#### Scenario: Expired attempts do not hold a place
+- GIVEN eight unfinished attempts for A whose `exp` has passed
+- WHEN a client begins a ninth for A and E1 signed by Kb
+- THEN the answer is 200 and A has nine rows, eight of them still holding their bundles
+
 #### Scenario: Founding entry of a sole managed owner
 - GIVEN F0, a founding entry whose roster is one owner with member XID A's account XID and key Ka, whose policy names W and X and sets every rule to `1 of owner`, whose `actor` is Ka, as bare entry bytes, and GF its XID
 - WHEN a client begins with A's XID, group GF, `entry` F0, no bundle, and proof `a3`
@@ -241,7 +269,7 @@ stored attempt and from nothing the browser sends. The page SHALL show
 the group's XID, the entry hash, the entry's kind and sequence, the
 changes the entry makes as computed by the OP from the stored chain
 and entry (for a `group.delegate` or `group.revoke` entry, the grant
-digest it adds or removes), the key that will sign and the account it belongs to,
+digest), the key that will sign and the account it belongs to,
 whether it signs as proposer or approver, when the entry and the
 request lapse, that IdentiKey holds this key for the account, and that
 a settled entry cannot be withdrawn. It SHALL say that the description
@@ -307,7 +335,12 @@ recomputed consent digest, and the assertion verifies with user
 verification (`passkey-refused`); the blob opens for this account and
 K (`key-unavailable`); the OP signs the recomputed `sign_digest` and
 the signature verifies under K; the verifier's check of the entry with
-that signature merged, against the stored chain, is approved or open;
+that signature added, is approved or open (for a founding entry
+`check_founding` with no bundle, for any other entry `check_entry`
+against the stored chain verified again at the attempt's `iat`; for an
+attempt begun with bare entry bytes the signed entry is those bytes
+with this one signature and the one key K, and otherwise the stored
+`Proposal` with the signature merged in wire order);
 the audit is written; the row is ended as `signed` with the signature;
 and the transaction commits before any answer. Revocation of the
 passkey, a climb out of C2, or a change of the operational key that
@@ -386,12 +419,18 @@ the same bytes each time. Otherwise it SHALL return the state
 - THEN the answer is `key-unavailable` and the attempt has no state
 
 #### Scenario: Signature completes an entry the verifier refuses
-- GIVEN R, a `group.roster` entry of G with parent E0, sequence 1, `actor` Kb, `drop` naming the member that holds Kb, and `state` the digest of the resulting state, which has one owner
+- GIVEN R, a `group.roster` entry of G with parent E0, sequence 1, `actor` Kb, `drop` naming the member that holds Kb, an `exp` one hour after the test's clock, and `state` the digest of the resulting state, which has one owner
 - AND R signed by Kb alone is open, because the roster rule `2 of owner` is not met (`rule-not-met`), so begin admits it for A
 - AND R signed by Ka and Kb meets the rule and the guard of §8.3 and then fails the lockout guard of §8.4, because every rule still needs 2 of the 1 owner left (`lockout-k-above-holders`)
 - WHEN A's attempt for R is finished with a valid assertion
 - THEN the answer is `entry-rejected` with reason `lockout-k-above-holders`, the attempt is `failed`, and retrieve returns state `failed` and no signature
 - AND `consent_log` has one row for A with action `group_approval` and result `refused`
+
+#### Scenario: Proposer's first signature
+- GIVEN an unfinished `a3` attempt for A and the bare entry E1p of the scenario "Proposer with no signature yet"
+- WHEN it is finished with a valid assertion
+- THEN the answer is 200 with state `signed`
+- AND retrieve returns a `Proposal` of E1p with the one key Ka, whose signature verifies under Ka over E1p's `sign_digest`, and which `check_entry` against G's state refuses as `rule-not-met`, so it is open
 
 #### Scenario: Wrong verifier at retrieve
 - GIVEN a signed attempt for A and E1
@@ -401,7 +440,8 @@ the same bytes each time. Otherwise it SHALL return the state
 #### Scenario: Sole managed owner founds a group
 - GIVEN an unfinished `a3` attempt for A and the founding entry F0 of the scenario "Founding entry of a sole managed owner"
 - WHEN it is finished with a valid assertion
-- THEN retrieve returns a `Proposal` of F0 with the one key Ka that `check_founding` finds approved for GF
+- THEN the answer is 200 with state `signed`, and no bundle was read
+- AND retrieve returns a `Proposal` of F0 with the one key Ka that `check_founding` finds approved for GF
 
 #### Scenario: Consent digest vector
 - WHEN the consent digest is computed for the fixed inputs above

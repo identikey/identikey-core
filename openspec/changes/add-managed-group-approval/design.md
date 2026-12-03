@@ -71,8 +71,9 @@ Bytes in JSON are unpadded base64url, except XIDs, entry hashes, and
 keys shown to a person or named in a path, which are base58btc
 (`docs/standards/encoding-conventions.md`). A refusal is
 `{"error": "<name>"}`, with `"reason"` beside it when the verifier
-gave one. Statuses: 400 for a refused request, 404 for an attempt or
-account that is not there, 409 for an attempt that has already ended,
+gave one. Statuses: 400 for a refused request (begin's `account-not-managed`
+included, whatever the reason), 404 for an attempt that is not there
+and for the key route's unknown account, 409 for an attempt that has already ended,
 413 for a body over 524,288 bytes.
 
 ## Begin
@@ -160,9 +161,22 @@ fails is the answer.
     entry's `actor` is K. An approved entry is refused
     (`already-approved`): it needs no signature. Any other result is
     refused (`entry-rejected`, with the verifier's reason).
-  - `entry`: the entry's `actor` is K (`actor-not-key`). An entry with
-    no signature can only be signed first by its proposer (§4.4), and
-    the verifier's check cannot run on it.
+  - `entry`, three tests in this order. The entry's `actor` is K
+    (`actor-not-key`): an entry with no signature can only be signed
+    first by its proposer (§4.4). K is an old key, or for a founding
+    entry a key of the founding roster (`actor-not-member`): B8 lets K
+    be an added key because an added key signs its own acceptance, and
+    an added key cannot propose. Then the verifier's check
+    (`check_founding`, or `check_entry` against `P`) of the entry
+    wrapped with `Z` as in B4 and **no keys** answers
+    `signature-key-count`; any other answer is refused
+    (`entry-rejected`, with the verifier's reason). That is how the
+    registrar already asks the verifier for an entry's own faults
+    before its signatures are looked at
+    (`crates/identikey-groups/src/check.rs`, `read_keys`). The count
+    of keys against signatures is the first thing the verifier's
+    signature step tests, so `Z` is never verified as a signature, and
+    every check the verifier makes before it has run.
 - **B10. Limit and store.** In one transaction that locks the
   account's custody row: the account has fewer than 8 attempts that
   are unfinished and whose `exp` is after `now`
@@ -175,8 +189,11 @@ fails is the answer.
 
 Answer, 200: `request_id`, `proof`, `consent_digest`, `page`
 (`/group-approval/{request_id}`), `exp`, `entry` (the entry hash,
-base58btc), `sign_digest`, `key` (K, base58btc), and `role`
-(`proposer` when the entry's `actor` is K, else `approver`).
+base58btc), `sign_digest`, `key` (K, base58btc), `role`
+(`proposer` when the entry's `actor` is K, else `approver`), and for
+`a3` `options`, the stored WebAuthn request options, whose challenge
+is `consent_digest`. The page embeds the same stored options; they
+are never made twice.
 
 ### What has and has not been checked when the OP signs as proposer
 
@@ -195,26 +212,58 @@ It has not run step 5 (the transition and the roster rules), step 6
 (the rule, the guard, the lockout, acceptance), or step 7 (the state
 digest).
 
-For an `entry` with no signature the verifier has run nothing. The OP
-has run B4 to B8 itself: the decoder of step 1, the parent, group and
-sequence of step 2, the client crate's reading of the body, and the
-seat check, which includes that the actor K is an old key.
+The two proposer branches are not equally checked, and are described
+apart.
 
-In both cases B6 has also computed the next state with the client
+**A `Proposal` that someone else signed first.** Everything in the
+paragraph above has run, in the verifier, on the entry as it will be
+signed. Step 3 (the body's shape) and the limits of step 4 are the
+verifier's own.
+
+**Bare entry bytes.** No signature exists, so the verifier cannot
+finish step 4. Before consent the OP has run:
+
+- B4, the verifier's decoder (step 1) and its unreadable
+  classification;
+- B5, the parent (part of step 2), against a chain the verifier
+  accepted;
+- B6, the client crate's `read_body`. This is a reader that checks the
+  body round-trips to the same bytes. It is **not** the verifier's
+  step 3 and does not apply the verifier's shape rules or limits;
+- B8 and the first two tests of B9: the seat, and that the actor K is
+  an old key (a founding-roster key for a founding entry), which is
+  the actor test of step 4;
+- the third test of B9: the verifier's own check with no keys, which
+  runs step 1, step 2, step 3, and the limits at the head of step 4
+  (member keys and roles, members and founding keys for a founding
+  entry, added keys for a roster entry), and stops at the count of
+  keys against signatures. So a body the verifier would refuse for its
+  shape or a limit, such as a founding roster with nine keys on one
+  member (`limit-member-keys`), is refused at begin and not after the
+  key is used.
+
+What step 4 still holds for a bare entry is only about signatures that
+do not exist yet.
+
+In both branches B6 has also computed the next state with the client
 crate and compared its digest with the body's `state`. That is the
 comparison of step 7, made with the client crate's transition and not
 the verifier's.
 
-So before consent, what goes unchecked for a proposer's signature is
-the verifier's own transition and roster rules (step 5) and all of
-step 6. Finish closes part of that: step F9 runs the verifier's whole
-check on the entry with the new signature, and the signature is
-released only if the result is approved or open. An open result means
-steps 1 to 5 passed and step 6 stopped at its first failing rule for
-want of signatures. What is then still unchecked is whatever step 6
-would test after that rule (the guard, the lockout, acceptance), and
-the verifier's own step 7. An entry the OP signed can therefore still
-turn out never to be approvable.
+So before consent, in both branches, what the verifier has not run is
+step 5 (its own transition and the roster rules), all of step 6, and
+its own step 7. Finish closes part of that: step F9 runs the
+verifier's whole check on the entry with the new signature, and the
+signature is released only if the result is approved or open. An open
+result means steps 1 to 5 passed and step 6 stopped for want of
+signatures. What is then still unrun depends on where it stopped. For
+an entry after the founding one the order is the rule, the guard, the
+lockout, acceptance: `rule-not-met` leaves the guard, the lockout, and
+acceptance unrun; `guard-not-met` leaves the lockout and acceptance;
+an acceptance reason leaves nothing of step 6. For a founding entry
+the order is acceptance, the lockout, the rule. Step 7 is unrun by the
+verifier on every open result. An entry the OP signed can therefore
+still turn out never to be approvable.
 
 **The OP's signature is not a claim that the entry will settle.** It
 says that the account's owner consented to this entry, and nothing
@@ -294,10 +343,9 @@ nothing the browser sends. It reads its clock once. An unknown id is
 - the group's XID and the entry hash, base58btc;
 - the kind and the sequence;
 - the changes, as the client crate's `changes(P, N, body)` gives them,
-  computed again from the stored entry and bundle. That function says
-  nothing for a `group.delegate` or `group.revoke` entry, so for those
-  the page adds one line of its own: the grant digest (base58btc) and
-  whether the entry adds or removes it;
+  computed again from the stored entry and bundle. For a
+  `group.delegate` or `group.revoke` entry that function's line names
+  the grant digest (`delegate grant …`, `revoke grant …`);
 - the key that will sign (K, base58btc), the account, and whether it
   signs as proposer or approver;
 - when the entry lapses, and when this request does;
@@ -310,7 +358,9 @@ nothing the browser sends. It reads its clock once. An unknown id is
   passkey step.
 
 An attempt that is ended or past its `exp` renders its state and no
-button. The page sets `Cache-Control: no-store`, a
+button. The state is decided first: an ended attempt has no bundle,
+so its page shows the group, the entry hash, the kind, the sequence,
+the key, and the outcome, and does not recompute the changes. The page sets `Cache-Control: no-store`, a
 `Content-Security-Policy` that allows only its own script, and
 `X-Frame-Options: DENY`. The account cookie is not read.
 
@@ -332,7 +382,8 @@ transaction back and is the answer, except F9.
   other's row, and with the dev route unregistered a `dev` row cannot
   be finished at all.
 - **F4.** `now` is before the row's `exp` (`expired`).
-- **F5.** Decode the stored entry again, and recompute its entry hash,
+- **F5.** Decode the stored entry again (through the `Z` wrapper of B4
+  when `op_signed` is false, with `Z` dropped as there), and recompute its entry hash,
   its `sign_digest`, and the transcript digest from the row. Each
   equals the stored value (`attempt-corrupt`, 500). The kind is one v1
   implements.
@@ -354,16 +405,25 @@ transaction back and is the answer, except F9.
   fails closed (`key-unavailable`). The signer signs the 32 bytes of
   F5's `sign_digest`. The signature verifies under K over that digest
   with `verify_strict`, or the step fails (`key-unavailable`).
-- **F9. Check with the signature.** The OP merges the signature into
-  the entry in wire order (§4.3), verifies the stored bundle again
-  with the row's `iat` as the clock, so that the result is the one
-  begin saw, and runs the verifier's check on the merged entry. If the
-  result is approved or open, go on. Otherwise the row is ended as
-  `failed` with the verifier's reason, the audit of F10 is written
-  with outcome `failed`, the transaction commits, and the answer is
-  `entry-rejected` with that reason. No signature is stored or
-  returned. The person's consent is spent: a new attempt needs a new
-  assertion.
+- **F9. Check with the signature.** The OP forms the signed entry and
+  its keys. When `op_signed` is false there is nothing to merge into:
+  the signed entry is `signed_entry_bytes(entry_bytes, [sig])` from the
+  stored bare bytes and the new signature, and the keys are `[K]`. `Z`
+  has no part in it. When `op_signed` is true, the client crate's
+  `merge` adds the signature and K to the stored `Proposal` in wire
+  order (§4.3). Then the verifier checks the result. For a founding
+  entry: the XID of the entry bytes is the row's group, and
+  `check_founding` runs with no bundle and no prior state. For any
+  other entry: the stored bundle is verified again with the row's
+  `iat` as the clock, so that the result is the one begin saw, and
+  `check_entry` runs against the accepted state and last entry hash.
+  If the result is approved or open, go on. Otherwise the row is ended
+  as `failed` with the verifier's reason and with `bundle` and
+  `webauthn_state` set to null, the audit of F10 is written as a
+  refusal, the transaction commits, and the answer is `entry-rejected`
+  with that reason. No signature is stored or returned, and none is
+  written to a log. The person's consent is spent: a new attempt needs
+  a new assertion.
 - **F10. Audit.** For `a3`: one `consent_log` row (access level `a3`,
   proof kind `webauthn_assertion`, action `group_approval`, result
   `signed`, or `refused` when F9 failed, audience the group's XID in base58btc,
@@ -393,7 +453,9 @@ before `exp`), `expired` (unfinished, at or after `exp`), `failed`
 with the reason, or `signed`. For `signed` it also gives `key`
 (K, 32 bytes), `sig` (64 bytes), `signature` (the profile `Signature`
 map, CBOR), and `proposal` (the profile `Proposal` with the signature
-merged in wire order, CBOR), all built from the row. Retrieve can be
+merged in wire order, CBOR), all built from the row by the
+construction of F9: one signature and the key K for an attempt whose
+`op_signed` is false, `merge` otherwise. Retrieve can be
 repeated and always gives the same bytes. It writes nothing.
 
 The signature is not a secret: it will be public once posted. The
@@ -467,9 +529,10 @@ so no row can skip a check by holding a null. A founding attempt has a
 null `bundle` from the start; begin, not the table, decides that.
 
 A trigger `BEFORE UPDATE` refuses any update of a row whose old
-`state` is not null, and any update that changes a column other than
-`state`, `signature`, `reason`, `ended_at`, `bundle`,
-`webauthn_state`. So an attempt is bound to its account, entry, key,
+`state` is not null, any update whose new `state` is null, and any
+update that changes a column other than `state`, `signature`,
+`reason`, `ended_at`, `bundle`, `webauthn_state`. So the only update a
+row ever takes is the one that ends it. So an attempt is bound to its account, entry, key,
 proof kind, nonce, and commitment for its whole life, and ends once.
 `TRUNCATE` is refused. `DELETE` is not refused by the table; the prune
 command below is the only code that issues one.
@@ -477,19 +540,36 @@ command below is the only code that issues one.
 ### Rows that never finish
 
 No request deletes a row, and no request handler cleans up. An attempt
-that is never finished keeps its bundle. The bound on that is B10's
-limit of 8 live attempts for an account, each at most 300 seconds, and
-the operator's command:
+that is never finished keeps what it stored until the operator runs
 
     identikey-server group-approval prune
 
-It needs `DATABASE_URL`, is not a route, reads its clock once, and
+which needs `DATABASE_URL`, is not a route, reads its clock once, and
 deletes attempts whose `exp` is at least 86,400 seconds past, ended or
-not, printing the count. Begin is not authenticated (an account XID is
-public), so a caller can fill storage at up to 8 bundles per account
-per five minutes until the operator prunes. That is stated in the
-CLAUDE.md note and is one reason the flag is the human's to turn on in
-production.
+not, printing the count.
+
+What is bounded, and what is not:
+
+- **Bounded:** the number of attempts for one account that are
+  unfinished and unexpired at one moment (8, by B10), and the size of
+  one bundle (262,144 bytes).
+- **Not bounded: the rate.** `exp` is the earlier of `iat + 300` and
+  the entry's `exp`, so an entry that lapses a second from now gives
+  an attempt that stops counting a second from now and keeps its
+  bundle. A finished attempt stops counting at once. Begin is not
+  authenticated: an account's XID is public, and anyone who holds a
+  key of the group, or of any group they found with K on its roster,
+  can make valid entries for it without the person doing anything. So
+  unfinished rows can pile up at the rate begin admits requests, until
+  prune.
+- **Not bounded by the bundle cap: the row.** A row also holds `op`
+  (up to 65,536 bytes), the keys, the WebAuthn state and options, and
+  its other columns. An unfinished row can be about 340 KB.
+
+This change adds no rate limit and no quota. That is accepted for a
+route that is off unless a flag is set, and it is the reason the
+CLAUDE.md note and the by-eye task say that production needs one
+before the flag is turned on there.
 
 ## Keeping the three payloads apart
 
@@ -583,7 +663,7 @@ Two guards, each with a test:
 `docs/ARCHITECTURE.md` gains ADR-015: the hosted OP signs group entries
 with the account's managed operational key after a passkey assertion
 whose challenge is a digest naming the entry; what is traded (one key,
-two uses, separated by payload shape; the seat's key dies in a climb;
+three payloads, separated by shape; the seat's key dies in a climb;
 the OP is the holder by profile 10.1); and what was rejected (a second
 managed key for each account, signing from the account cookie, an OP
 that posts the signature itself, a verifier record kept by the OP).
