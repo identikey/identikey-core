@@ -18,7 +18,11 @@ The architecture is `groups/identikey-core-quf.5/design-draft.md` (Fable, FACT14
 
 **Decided (F2-a), returned with the draft.** A genesis with no document declares no hosts. `FreshnessPort` then returns `NoDeclaredHosts`, and release policy D5 gives an empty set no later way to add hosts. That identity stays a candidate. This node accepts validated document bytes so quf.7 can declare hosts at genesis without a format change. It does not amend the policy. Finish-setup on a wallet from desktop `42d8fd7` before quf.7 lands must leave the identity a candidate, not a login-ready genesis without a document.
 
-**Decided.** Controlled adapters prove only fail-closed behavior. Live network claims are quf.7 evidence.
+**Decided (r1).** Device replacement keeps `document` unchanged. A resolver-set change is `commit_document` in this crate, called by quf.7, not a quf.5 page. It requires a freshness read of the head's current declared set, one explicit unlock, unchanged `control` and `next`, and one new operational list copied as it stands. The new record and the new document bytes become durable together. That call does not treat the new head as fresh. The next read does, and only after `document_projection` succeeds.
+
+**Decided (r1).** `FreshChain` carries full records plus document bytes when the new head's digest differs from the held document. The wallet persists those bytes with the extension or persists neither. It then may issue `FreshHead`. Missing bytes leave the disk unchanged and return `document-missing`. A bare digest still cannot arrive. N=2 withholding is an unavailable read: no signature.
+
+**Decided.** Controlled adapters prove only fail-closed behavior and these transitions in-process. Live network claims are quf.7 evidence.
 
 ## Spike
 

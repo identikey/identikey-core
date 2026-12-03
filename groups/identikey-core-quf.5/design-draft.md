@@ -51,12 +51,14 @@ These are facts about `42d8fd7`, read from the files.
 
 ## 2. Scope of this node
 
-**Decided.** The wallet writes two kinds of record and no others:
+**Decided.** quf.5 writes two kinds of record and no others:
 
 | Record | When | Signed by |
 |---|---|---|
 | Genesis (`seq` 1) | Wallet creation, or first explicit setup of a wallet that has no history | Wallet Ed25519 control key |
 | Operational change (`seq` n+1) | Device replacement | Wallet Ed25519 control key |
+
+**Decided (r1 reconciliation, owned by quf.7, function in this crate).** A third record, a document update, is not a quf.5 command and not a page. `native_history.rs` still exposes `commit_document` so quf.7 can call it without a second record shape. quf.5 tests that function with injected signers and a controlled freshness adapter. It does not ship a resolver UI or a network client.
 
 **Decided.** There is no writer for a control rotation, for adding
 ML-DSA-87, or for a version handoff. Those intents exist only as
@@ -141,9 +143,24 @@ document bytes that pass
 `document_projection(&xid, Some(&sha256(bytes)), bytes)`. The Tauri
 command in this node supplies none. Section 14, fork F2.
 
-**Decided.** A successor copies the parent's `control` map value
-unchanged, including a `next` it finds, sets `seq` and `prev`, keeps
-`document` unchanged, and sets `operational` to exactly one entry.
+**Decided.** A device-replacement successor copies the parent's
+`control` map value unchanged, including a `next` it finds, sets `seq`
+and `prev`, keeps `document` unchanged, and sets `operational` to
+exactly one entry.
+
+**Decided (document update, quf.7 caller).** `commit_document` builds
+one successor that copies `control` unchanged, including `next`, copies
+the current operational entry unchanged, and sets `document` to
+SHA-256 of the new document bytes. The bytes must pass
+`document_projection` for this XID before any passphrase is read. The
+pre-signing freshness read uses only the document the accepted head
+already commits to. Proposed hosts are not votes. One explicit unlock
+signs that record. The new record and the new document bytes are
+durable together, or neither is. That call does not return `FreshHead`
+for the new head: the head is valid and stored, and the next freshness
+read is what can make it fresh, using the new document's declared set.
+If the pre-signing read is unavailable, including N=2 withholding,
+`commit_document` signs nothing and leaves the disk unchanged.
 
 **Decided.** The wallet writes exactly one operational entry. If the
 held authority record lists more than one entry, or one whose `alg` is
@@ -488,7 +505,10 @@ public in the library crate:
             -> Result<FreshChain, FreshnessUnavailable>;
     }
 
-    pub struct FreshChain { pub chain: Vec<SignedRecord> }   // from seq 1; nothing else
+    pub struct FreshChain {
+        pub chain: Vec<SignedRecord>,          // from seq 1
+        pub document: Option<Vec<u8>>,         // required when the new head's digest differs
+    }
 
 **Decided (FreshnessPort contract, FACT14).** An implementation must:
 
@@ -517,10 +537,13 @@ the lock:
 
 | Returned chain is | Action | Result |
 |---|---|---|
-| Equal to held | None | `FreshHead` |
-| A proper extension of held | Store the new records by section 6 | `FreshHead` at the new head |
+| Equal to held, same document digest | None | `FreshHead` |
+| A proper extension, same document digest | Store the new records by section 6. `document` on the reply is ignored | `FreshHead` at the new head |
+| A proper extension whose head digest differs | Require `FreshChain.document`. It must pass `document_projection` for the new digest and this XID. Persist those bytes with the new records, or persist neither. Only then `FreshHead` | `FreshHead`, or `document-missing` with disk unchanged |
 | A proper prefix of held | None. No rewind | `unpublished-records`, refuse |
 | Different at some sequence | Feed the rival through section 6; the state becomes `conflict` and is stored | `conflict`, refuse |
+
+The K=2 read that produced the extension used the held head's declared set. Freshness of the new head is issued only after the new document bytes are durable and the replay accepts them. A later read uses the new set. No freshness flag rides on `FreshChain`.
 
 A port that is absent, or returns unavailable, gives
 `freshness-unavailable`.
@@ -544,13 +567,21 @@ publishing or as reading anything remote.
 
 **Decided.**
 
-- **quf.7** implements both traits as given, inside the desktop crate,
-  and supplies genesis document bytes through the existing `document`
-  parameter. What goes over the wire per record is the signed-record
-  form of authority section 6. It adds no field to
-  `identikey-native-history/1`, keeps no second copy of the history,
-  and writes no "fresh" or "published" marker to disk. If it needs a
-  different shape it returns to the parent.
+- **quf.7** implements both traits inside the desktop crate. A read
+  that returns a longer chain whose head commits to a new document
+  also returns those document bytes on `FreshChain.document`. quf.7
+  calls `commit_document` for a resolver-set change: freshness of the
+  current document first, then one control signature, then the new
+  record and document bytes. It supplies genesis document bytes
+  through the existing parameter. What goes over the wire per record
+  is the signed-record form of authority section 6. It adds no field
+  to `identikey-native-history/1`, keeps no second copy of the
+  history, and writes no "fresh" or "published" marker to disk. If it
+  needs a different shape it returns to the parent. The three
+  release-policy evidence runs (relocation while the current set still
+  answers K=2, N=2 withholding that signs nothing, a restored reader
+  following the new document) are quf.7's network evidence. quf.5
+  covers the same three transitions only through a controlled adapter.
 - **quf.6** stores, per record, the exact `record` bytes and `sigs` it
   was given, names records by SHA-256 of those bytes, and reaches its
   head by its own `NativeState` replay. It defines no wallet file, no
