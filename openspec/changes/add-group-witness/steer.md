@@ -31,3 +31,17 @@ reader of profile section 11 might not expect, are stated in
 scenarios `settle-parent-unknown` and `witness-admission`. If the
 orchestrator reads those cases differently, that is a profile question
 and not this lane's to settle.
+
+## After the first advise
+
+- (orchestrator, 2026-12-02) On `settle-parent-unknown` and
+  `witness-admission`: the lane's reading of the rules stands (a
+  receipt under the witness's own key that its register lacks starts
+  recovery). Each case also gets a fixture in which nothing is
+  unexplained, if one is profile-valid. The reader ruled the first
+  scenarios right as written, so they are kept and the second fixtures
+  are added beside them. For `witness-admission` the example of §9.2
+  fixes the receipts at 3 to 5 to the witness in office, so the second
+  fixture changes where the example replaces the witness and says so.
+  The loose "goes on serving" is a note for the profile's authors; the
+  profile is not changed here.

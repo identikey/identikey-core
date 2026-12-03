@@ -145,7 +145,8 @@ CREATE TABLE group_witness_rows (
     UNIQUE (xid, entry_hash),
     UNIQUE (xid, seq, entry_hash),
     CHECK ((seq = 0 AND prev_seq IS NULL AND parent IS NULL)
-        OR (seq > 0 AND prev_seq = seq - 1 AND parent IS NOT NULL)),
+        OR (seq > 0 AND prev_seq IS NOT NULL AND prev_seq = seq - 1
+            AND parent IS NOT NULL)),
     CHECK (own = (receipt IS NULL)),
     CHECK (NOT own OR label = 'witness'),
     FOREIGN KEY (xid, prev_seq, parent)
@@ -183,7 +184,10 @@ What the schema itself guarantees, whatever the code above it does:
   without the lock described below. This is rule 1 as a constraint.
 - **A chain with no gap.** A row after sequence 0 must name the row
   before it by sequence and entry hash (the composite foreign key with
-  `prev_seq = seq - 1`). So the rows of a group are always the chain of
+  `prev_seq = seq - 1`). `prev_seq IS NOT NULL` is spelled out for
+  every sequence past 0: a null there would make the check evaluate to
+  null, which passes, and would exempt the row from the foreign key
+  (`MATCH SIMPLE`). So the rows of a group are always the chain of
   profile 6.2, from sequence 0, and the tip is the row with the highest
   sequence. No column holds a tip.
 - **A row is never changed and never removed** (profile 6.2). The
@@ -212,9 +216,10 @@ Other points.
   an **imported row**. An imported row whose receipt is under the
   witness's own key also has `own` true and no stored receipt (profile
   6.7 step 8: "the row records that key").
-- `record` is `identikey_group::Stored::encode()`. The witness's record
-  never holds a head, because the witness is never given one to
-  verify. It always holds a tip.
+- `record` is `identikey_group::Stored::encode()`. It always holds a
+  tip. It holds a head only when the bundle at admission carried one
+  that the verifier accepted; no route gives the witness a head to
+  verify.
 - There is no state column. The state at an entry comes from replaying
   the rows ("State at the tip").
 - `group_witness_recovery_events` is the operator's evidence: what
@@ -232,9 +237,19 @@ to the operator.
   flag runs `SET LOCAL synchronous_commit = on` first, so its commit
   returns only after the write-ahead log is flushed, whatever the
   database or role default is.
-- At mount the witness reads `fsync` (`SHOW fsync`). `off` fails boot:
-  a commit would then not survive a crash of the machine, and rule 2
-  asks for exactly that.
+- The witness reads `fsync` and `full_page_writes` (`SHOW`). Either
+  one `off` is refused: with `fsync` off a commit does not survive a
+  crash of the machine, and with `full_page_writes` off a torn page
+  can corrupt what the log cannot repair. The check runs at mount,
+  where it fails boot, and at the start of `admit`, `start-recovery`,
+  and `end-recovery`, which then change nothing and exit non-zero.
+  `status` only reads and is not held to it. There is no override in
+  this version: a store that is safe with full-page writes off is a
+  later change with its own proof.
+- These settings are necessary and not the whole guarantee. The
+  storage under the database must honour a flush (no volatile write
+  cache that acknowledges early). The software cannot see that, so it
+  is an operator's duty, written into `CLAUDE.md` and ADR-014.
 - The receipt is signed after the commit returns and never before.
 - Left to the operator, and written into `CLAUDE.md` and ADR-014: a
   restore from backup, a failover that can lose acknowledged commits,
@@ -319,8 +334,11 @@ The record is the one other thing written, in the same transaction.
 `group_witness_groups.record` is the verifier's stored record for the
 group (§14, profile 6.2).
 
-- When the founding entry is settled, or the group is admitted, it is
-  `{ tip }` at the witness's tip.
+- When the founding entry is settled it is `{ tip }` at the witness's
+  tip. When the group is admitted it is the admitted tip and, when the
+  bundle carried a head the verifier accepted, that head ("Admission").
+- A later update changes the tip or the findings and nothing else. A
+  head the record holds stays as it is.
 - When a row is written and the record holds no finding, its tip moves
   to the new row in the same transaction. When it holds a finding, the
   row is still written and the record is left as it is (§14.1, profile
@@ -365,8 +383,12 @@ them is a check of an entry.
   not this reader's ("Admission").
 - **The key a founding entry names**, for G6 and G9 on the settle
   route, which come before the check. The witness looks up `policy` in
-  the body map and `witness` in the `policy` map, each by its text key,
-  and reads the value with `Key::from_cbor`. A founding entry from
+  the body map, `witness` in the `policy` map, and `key` in the
+  `witness` map, each by its text key (the group standard's `Policy`
+  has `"witness": { "key": Key }`), and reads that value with
+  `Key::from_cbor`. A body in which any of the three is missing, or is
+  not a map where a map is needed, or whose `key` is not a `Key`, gives
+  none. A founding entry from
   which no key can be read that way names no key the witness holds. At
   G10 the verifier checks the whole body; this lookup never passes an
   entry.
@@ -396,11 +418,19 @@ bytes.
 
 **Sequences.** Each of these that exists, read from that map:
 
-- 0, when its `parent-hashes` is an empty array;
-- the unsigned integer under the text key `seq` of the body, when
-  `body` is a byte string that is canonical dCBOR and a map. This is
-  how step 2 of §14 reads it: by its text key, alone, whatever else the
-  map holds;
+- 0, for a founding entry: its `kind` is `group.found` and its
+  `parent-hashes` is an empty array. An empty `parent-hashes` under
+  another kind gives no sequence;
+- the unsigned integer under the text key `seq` of the body, when the
+  entry is one the verifier reads and `body` is a byte string that is
+  canonical dCBOR and a map. Step 2 of §14 is what gives that field
+  its meaning, and it reads it by its text key, alone, whatever else
+  the map holds. Whether the verifier reads the entry is its own
+  answer, `why_unreadable`, asked with the `kind` and `body` of the
+  map; the witness keeps no list of kinds. An entry that is unreadable
+  by §15 has no body the witness may interpret, so a `seq` in it is
+  not a sequence, and a map with no text `kind` or no byte-string
+  `body` gives none either;
 - one more than the sequence of the row whose entry hash is the parent,
   when `parent-hashes` is an array of exactly one 32-byte string and
   the register has that row for the XID in the path.
@@ -414,12 +444,19 @@ the label is that of §9 and the register has a row for that XID at that
 sequence with that entry hash, that key as `signer`, and that time.
 Otherwise the key goes into recovery.
 
-**The write.** Starting recovery is one transaction of its own: it
-sets `SET LOCAL synchronous_commit = on`, runs `UPDATE
-group_witness_keys SET recovering = true` for the key (unconditionally,
-so it takes the key's turn and wins a race with an operator's end),
-inserts or bumps the evidence row, and commits. On a delivery this
-transaction commits before step 3 of profile 6.7 runs, so recovery
+An unreadable entry whose parent is not a row therefore has no
+sequence, and its receipt is not tested: the fourth exclusion of
+rule 11.
+
+**The write.** Starting recovery sets `SET LOCAL synchronous_commit =
+on`, runs `UPDATE group_witness_keys SET recovering = true` for the
+key (unconditionally, so it takes the key's turn; an operator's end
+that comes later in that order still ends it), and inserts or bumps
+the evidence row. Which transaction that is depends on the container.
+At admission it is the admission's own transaction, so recovery
+commits with the rows, or alone when the admission is refused
+("Admission"). On a delivery it is a transaction of its own that
+commits before step 3 of profile 6.7 runs, so recovery
 stands whatever the rest of the request answers, an error of the
 database later in the request included. Inspection reads committed
 rows without the group's turn. That is safe because a row never
@@ -597,8 +634,8 @@ One transaction under the group's turn, with
 `SET LOCAL synchronous_commit = on`:
 
 1. **The container.** `verify` is run on the bundle with a record that
-   holds the given tip and nothing else, the witness's clock, and the
-   cap (`--max-bytes`, default 8 MiB). If it rejects with
+   holds the given tip and nothing else, the witness's clock, no
+   nonce, and the cap (`--max-bytes`, default 8 MiB). If it rejects with
    `bundle-too-large`, `bundle-encoding`, or `bundle-shape`, the bundle
    is not a well-formed container: not admitted, nothing read out of
    it, nothing written. This is step 1 of §14.1, decided by the
@@ -613,23 +650,30 @@ One transaction under the group's turn, with
 3. **Served already.** The group has a row in `group_witness_groups`:
    refused. Its register is unchanged.
 4. **The verdict.** It is accept, and the last entry of the chain is
-   the given tip, by sequence and entry hash. Otherwise refused.
-5. **The operator's rule.** The state at that tip names K as its
-   witness key. Otherwise refused. Profile section 9 lets an operator
-   choose which groups it serves; this one admits only groups whose
-   tip names its key, which catches an admission run against the wrong
-   deployment.
-6. **The write.** The group with origin `admitted` and record
-   `{ tip }`, and one imported row for every entry of the chain, with
-   `signer` and `own` as for a delivery.
+   the given tip, by sequence and entry hash. Otherwise refused. A
+   bundle whose head does not verify is rejected by the verifier and
+   so refused here, after step 2 has inspected its receipts.
+5. **The write.** The group with origin `admitted`, its record, and
+   one imported row for every entry of the chain, with `signer` and
+   `own` as for a delivery. The record is the one the verifier
+   returned, with its tip set to the admitted tip: it keeps the head
+   the verifier accepted, when the bundle carried one, as a verifier's
+   record does (profile 6.2).
 
-A refusal at 3, 4, or 5 still commits a recovery that step 2 started,
-and nothing else. An admission at 6 commits the recovery and the rows
-together (profile 6.3: "in the same write").
+Steps 1 to 4 write nothing but the recovery of step 2. A refusal at 3
+or 4 commits that recovery and nothing else. An admission at 5 commits
+the recovery and the rows together (profile 6.3: "in the same write").
+
+A group whose state at the admitted tip does not name K is admitted
+all the same, and the command says so on its output. A witness may be
+admitted behind the entry that names it (profile 6.3 allows a tip that
+is behind and says what it exposes), and it is then not in office
+until that entry is delivered. An earlier draft refused such a group;
+that would have shut out exactly this.
 
 When the bundle carries a settled entry past the given tip as a rival,
 the verifier's own record would move its tip to that rival. The
-witness's record does not: profile 6.2 makes the record's tip the
+witness's record does not (which is why step 5 sets the tip): profile 6.2 makes the record's tip the
 witness's tip, and the witness's chain ends at the admitted tip. The
 command says so, and the entry arrives by delivery.
 
@@ -736,16 +780,55 @@ an operator's act, by the profile's own rules, and the delta says so
 in each scenario.
 
 - `settle-parent-unknown`: "after the missing entries are delivered,
-  it is settled". An entry the witness lacks, after which it is still
-  in office, was settled by its own key (an exit receipt replaces the
-  witness). Its receipt is unexplained, so the delivery starts
+  it is settled". Two fixtures, both in the delta. In the first the
+  witness was in office all along, so the entry it lacks was settled
+  by its own key; that receipt is unexplained, the delivery starts
   recovery (rule 11), and the next entry is settled after the operator
-  ends it.
-- `witness-admission`: "the witness goes on serving". The log of the
-  §9.2 example holds the incoming witness's receipts at 3 to 5, which
-  are unexplained at admission (profile 6.3). The delivered rival is
-  `ignored` and makes no finding; the witness settles again after the
-  operator ends recovery.
+  ends it. In the second (the orchestrator's) the witness is a
+  successor admitted on a tip that is behind: the entry it lacks is
+  the one that names it, settled by its predecessor, so the delivery
+  is an imported row under another key, nothing is unexplained, and
+  the next entry is settled with no operator's act. The case as
+  written holds in the second.
+- `witness-admission`: "the witness goes on serving". In the §9.2
+  example the witness key changes at sequence 2, so the receipts at 3
+  to 5 are by the new witness's key and by no other (§9). The only
+  witness in office at 5 is therefore one whose receipts the admitted
+  log holds, and they are unexplained at admission (profile 6.3). The
+  delta's scenario of that name uses the example as it stands: the
+  delivered rival is `ignored`, makes no finding, and the witness
+  settles again after the operator ends recovery. A second scenario
+  moves the replacement of the witness to the example's last entry,
+  so the admitted successor has signed nothing; there the case holds
+  as written, with no recovery. The line's "goes on serving" is loose
+  for the example itself, which is a note for the profile's authors
+  and changes no rule.
+
+The operator's end of recovery in the cases `finding-with-own-receipt`
+and `entries-unreadable` shows what the command does and that the
+finding outlasts it. It is not a claim that an operator could
+truthfully make both statements there: one row cannot explain two
+entries at a sequence ("Shown again").
+
+## After the first advise
+
+`reviews/2026-12-02-advise.md` sent back at `2274276` with six required
+changes and no change of architecture. Each is taken as asked.
+
+| # | Change | Where |
+|---|---|---|
+| 1 | `prev_seq IS NOT NULL` past sequence 0, and the store scenario tries the null bypass | "Tables"; delta, "The register" |
+| 2 | The founding key is read at `policy.witness.key` | "Verifier calls"; delta, "Settling an entry" |
+| 3 | The body's `seq` is a candidate only for an entry the verifier reads; 0 only for `group.found` | "Inspection"; delta, "Receipt inspection" |
+| 4 | The admitted record keeps an accepted head; the recovery write is in the admission's transaction, and in its own on a delivery | "Tables", "The record", "Inspection", "Admission"; delta |
+| 5 | `full_page_writes` checked with `fsync`, at mount and by the writing commands; storage that honours a flush stated as a duty | "Durability"; delta, "The register" |
+| 6 | `recovery-not-left-by-import` has the withheld receipt at the next sequence and ends in recovery | delta, "Recovery" |
+
+Also changed, on the orchestrator's note after that review: admission
+no longer refuses a group whose tip does not name K (above), which the
+second `settle-parent-unknown` fixture needs. The reader had ruled the
+refusal allowed, not required. The reader's non-blocking notes on
+fixtures are in the delta's opening paragraph.
 
 ## ADR-014
 
@@ -761,7 +844,9 @@ witness; its register is the decision". It records:
   signature. One row for a sequence is a database constraint, not only
   a lock. Rows are immutable by trigger.
 - The database's durability is now a safety property of the witness.
-  A restore is a recovery. The mount refuses `fsync = off`.
+  A restore is a recovery. The mount and the writing commands refuse
+  `fsync` or `full_page_writes` off, and storage that honours a flush
+  is the operator's duty.
 - A key the register does not know starts in recovery. Recovery ends
   only by an operator's stated act.
 - Consequences: one key per deployment and no key change under a
@@ -784,8 +869,8 @@ witness; its register is the decision". It records:
 | Recovery start vs. the request | Its own committed transaction at G2 | Stands whatever the request answers. |
 | "Entry bytes can be read" | The envelope's first element, as defined under "Inspection" | The profile leaves it open; one reader for a valid and an invalid `op`. |
 | Rival judging | Two calls of `verify` on a bundle built on the witness's chain | No rule of §9.2 or §14.1 is repeated here. |
-| Admission inputs | XID, bundle file, tip sequence, tip entry hash; refuses a group whose tip does not name K | Profile 6.3; the extra refusal is the operator's choice (section 9). |
+| Admission inputs | XID, bundle file, tip sequence, tip entry hash; a tip that does not name K is admitted with a notice | Profile 6.3, which allows a tip that is behind. |
 | Founding limit | 1,024 groups, `unauthorized` at G9 | Profile 6.5 step 8. |
 | Custody sources | Witness key, OP signing keys, managed account keys, through a trait | Profile 10.2 says "any of its services". |
-| Durability | `synchronous_commit = on` per write; `fsync = off` fails boot | Rule 2. |
+| Durability | `synchronous_commit = on` per write; `fsync` or `full_page_writes` off is refused at mount and by the writing commands | Rule 2. |
 | Shared check helpers | Moved from `registrar` to a crate-private `check` | One copy of the key-element rule the registrar's reviews settled. |

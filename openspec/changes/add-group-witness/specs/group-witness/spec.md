@@ -9,6 +9,9 @@ its proposer's signature and one key per signature in wire order, and
 meets its rule. The witness's clock is earlier than the entry's `exp`.
 "The operator ends recovery" means
 `identikey-server group-witness end-recovery --register-complete --sole-signer`.
+A rival that a scenario says is answered `rival` is built so that it
+counts: the key that settled it, its approvers, and its proposer are
+still in office and members at the end of the witness's chain.
 A scenario whose name is in code form is the conformance case of that
 name in profile section 11.
 
@@ -154,7 +157,9 @@ The store itself SHALL guarantee, whatever a request handler does:
 - a row after sequence 0 exists only with the row before it, whose
   entry hash is its parent, so the rows of a group are its chain from
   sequence 0 with no gap and the tip is the row at the highest
-  sequence;
+  sequence. A row past sequence 0 with no predecessor named (a null
+  in its predecessor columns) SHALL be refused like one that names a
+  missing predecessor;
 - a row is never changed and never removed, and a served group is
   never removed.
 
@@ -164,8 +169,13 @@ state at the tip from the rows, and SHALL write the group's stored
 record (group standard §14) in the same transaction as the row: its
 tip moves to the new row when the record holds no finding and stays
 when it holds one. Each such transaction SHALL commit with
-`synchronous_commit` on, and the witness SHALL refuse to mount on a
-database whose `fsync` setting is off. No signature for a new
+`synchronous_commit` on. The witness SHALL refuse to mount on a
+database whose `fsync` or `full_page_writes` setting is off, and the
+`admit`, `start-recovery`, and `end-recovery` commands SHALL refuse to
+run against one and SHALL change nothing. A deployment SHALL state
+that the storage under the database must honour a flush and that a
+restore or a failover that can lose a commit is a recovery (profile
+6.10); neither is something the software can check. No signature for a new
 settlement decision SHALL be made before the row's transaction has
 committed.
 
@@ -184,13 +194,13 @@ that shares the database.
 
 #### Scenario: A row with no row before it is refused by the store
 - GIVEN G has rows at 0 and 1
-- WHEN a row for G at sequence 3 is inserted directly into the table
-- THEN the insert fails
+- WHEN a row for G at sequence 3 is inserted directly into the table, once naming sequence 2 as its predecessor and once with a null predecessor sequence and a 32-byte parent
+- THEN each insert fails
 
-#### Scenario: fsync off
-- GIVEN a database that reports `fsync` as `off`
-- WHEN the witness is mounted
-- THEN mounting fails
+#### Scenario: Unsafe database settings
+- GIVEN a database that reports `fsync` as `off`, and one that reports `full_page_writes` as `off`
+- WHEN the witness is mounted on each, and `start-recovery` and `admit` are run against each
+- THEN mounting fails, each command exits non-zero, and no witness table is changed
 
 #### Scenario: `settle-row-is-one-write`
 - GIVEN an approved entry, and the witness stopped, in turn, just before its write, after the row is inserted and before the commit, and after the commit and before the receipt is signed
@@ -220,7 +230,10 @@ is `witness`.
    `sequence-settled` with the row's sequence and entry hash.
 5. G6: when the key that would sign (the witness key of the state at
    the tip, or the one a founding entry names) is the witness's key and
-   it is in recovery, `witness-recovering`.
+   it is in recovery, `witness-recovering`. The key a founding entry
+   names is read from its body at `policy`, then `witness`, then `key`
+   (group standard, `Policy`), without checking the rest of the body;
+   a body that has no `Key` there names none.
 6. G7: a finding in the group's record refuses with `group-conflict` or
    `group-unsupported` and the governing sequence (§14.1: the lower
    sequence governs, and at one sequence the unsupported one).
@@ -336,6 +349,16 @@ and SHALL make no signature on any refusal.
 - GIVEN the witness settled an entry at sequence 1, and a witness-only replacement at sequence 1 with an exit receipt under X was delivered and answered `rival`
 - WHEN an approved entry at the tip is sent to the settle route, and a head is asked for
 - THEN each is refused `group-conflict` with `seq` 1
+
+#### Scenario: Founding entry with no key at its place
+- GIVEN a founding entry whose body has K directly under `policy.witness` and not under `policy.witness.key`, and one whose `policy` has no `witness`
+- WHEN each is sent to the settle route, with K in recovery and with K not in recovery
+- THEN each is refused `not-witness` both times, and nothing is stored
+
+#### Scenario: `settle-parent-unknown`, a successor admitted behind
+- GIVEN a group whose entries at sequences 0 to 2 were settled by witness key W1, whose entry E2 at sequence 2 is a policy entry that names K, and a witness holding K that its operator admitted with the log to sequence 1 and the tip at 1
+- WHEN an approved entry E3 whose parent is E2 is sent to the settle route, then E2 is delivered with W1's receipt, then E3 is sent again
+- THEN the first answer is `parent-unknown` with the tip at 1; the delivery is 201 `chain`, an imported row under W1, and K is not in recovery; and the last answer is a `Settled` at sequence 3 under K, with no operator's act
 
 #### Scenario: Founding limit
 - GIVEN a witness built with a limit of 2 groups that serves 2
@@ -485,10 +508,15 @@ size limit.
   `D8 C8 D8 C9` followed by the encoding of that map, and the entry
   hash is theirs (group standard §4.2). An `op` that gives none is not
   tested.
-- The sequences tested are each of these that exists: 0 when the
-  entry's `parent-hashes` is empty; the unsigned integer under the text
-  key `seq` of its body, read as §14 step 2 reads it; and the sequence
-  after its parent, when the parent is a row of the group in the path.
+- The sequences tested are each of these that exists: 0 for a founding
+  entry (kind `group.found` with empty `parent-hashes`); the unsigned
+  integer under the text key `seq` of its body, read as §14 step 2
+  reads it, for an entry the verifier reads; and the sequence after
+  its parent, when the parent is a row of the group in the path. An
+  entry that is unreadable by group standard §15
+  (`identikey_group::why_unreadable`) has no body the witness
+  interprets: a `seq` in it is not tested, so such an entry whose
+  parent is not a row has no sequence and its receipt is not tested.
 - For each sequence the witness SHALL test the receipt under its key
   against the transcript of §9 and that of §9.4, whatever `by` says,
   over the XID in the path, the sequence, the entry hash, and the
@@ -497,8 +525,11 @@ size limit.
   and the register has a row for that group at that sequence with that
   entry hash, the witness's key as the key that settled it, and that
   time. A receipt that verifies and is not explained SHALL put the key
-  into recovery in a transaction that commits before the request goes
-  on, so that recovery stands whatever the request then answers.
+  into recovery. On a delivery that is a transaction of its own, which
+  commits before the request goes on, so that recovery stands whatever
+  the request then answers. At admission it is the admission's one
+  transaction, which commits the recovery with the rows, or the
+  recovery alone when the group is not admitted.
 - A receipt that does not verify under the witness's key SHALL change
   nothing.
 
@@ -547,6 +578,11 @@ size limit.
 - WHEN it is delivered with `by` `witness` on an entry of the chain, and on a new approved entry at the tip
 - THEN the first answers `known` and the second `not-settled`, and K is not in recovery
 
+#### Scenario: Unreadable entry with a tempting sequence
+- GIVEN an entry of a kind the witness does not implement, whose parent is not in the witness's chain and whose body is a map with `seq` 7, with a receipt signed by K over the transcript of §9 at sequence 7
+- WHEN it is delivered
+- THEN it is refused `parent-unknown`, and K is not in recovery
+
 #### Scenario: `own-receipt-on-refused-entry`
 - GIVEN an entry whose parent is in the chain and that fails its check because it is signed only by a key that is no member's, with a receipt under K
 - WHEN it is delivered
@@ -594,9 +630,9 @@ recovery state, the number of groups served, and those events.
 - THEN the first is refused `witness-recovering` and the second answers 201 `chain`
 
 #### Scenario: `recovery-not-left-by-import`
-- GIVEN K is in recovery because of a delivered receipt under K that extended the tip, which is now a row
-- WHEN deliveries, requests to settle, head requests, and reads are sent, and `end-recovery` is run with one of its two statements
-- THEN every request to settle a new entry and every head request answers `witness-recovering`, and K is still in recovery; after `end-recovery` with both statements a request to settle is answered by its gates
+- GIVEN K signed, outside this register, a receipt on an approved entry E2 that extends the tip and a receipt on an approved entry E3 whose parent is E2; E2 was delivered with its receipt, which started recovery and is now a row; E3's receipt has been shown to nobody
+- WHEN another approved entry whose parent is E2 is sent to the settle route, head requests and reads are sent, other deliveries that write imported rows are made, and `end-recovery` is run with one of its two statements
+- THEN the request to settle and every head request answer `witness-recovering`, no row is written at E3's sequence, the witness made no signature for a new decision or a head, and K is still in recovery at the end
 
 #### Scenario: `recovery-still-reads`
 - GIVEN K is in recovery and the witness has a row for entry E that it settled
@@ -640,12 +676,14 @@ route (profile 6.3). In one transaction under the group's turn:
 - A group the witness already serves SHALL be refused, and its register
   SHALL be unchanged.
 - The group SHALL be admitted only when the verdict is accept and the
-  last entry of the bundle's chain is the given tip. This operator
-  SHALL also refuse a group whose state at that tip does not name the
-  witness's key.
-- On admission the witness SHALL write the group, a record holding the
-  tip, an imported row for every entry of the chain, and any recovery
-  that inspection started, in that one transaction. A refusal SHALL
+  last entry of the bundle's chain is the given tip. A group whose
+  state at that tip does not name the witness's key SHALL be admitted
+  too, and the command SHALL say so.
+- On admission the witness SHALL write the group, its record, an
+  imported row for every entry of the chain, and any recovery that
+  inspection started, in that one transaction. The record SHALL hold
+  the admitted tip and, when the bundle carried a head the verifier
+  accepted, that head, which later updates of the record SHALL keep. A refusal SHALL
   still commit a recovery that inspection started, and nothing else.
 
 Admission SHALL NOT end recovery.
@@ -654,6 +692,21 @@ Admission SHALL NOT end recovery.
 - GIVEN the log of group standard §9.2's example to sequence 5, and a witness whose key is the witness key that log names from sequence 2
 - WHEN the operator admits the group with that bundle and the tip at 5, then the second entry at sequence 1 made with the replaced keys is delivered, and the operator ends recovery
 - THEN the group is admitted with rows 0 to 5; the delivery answers 200 `ignored` and the record holds no finding; the witness's key is in recovery from the admission, because the log holds its receipts at 3 to 5; and after the operator's act an approved entry at the tip is settled
+
+#### Scenario: `witness-admission`, a successor that has signed nothing
+- GIVEN the same example with one change: W is replaced by K at its last entry, sequence 5, and not at 2, so W settled every entry and K has signed nothing
+- WHEN the operator admits the group with the whole log and the tip at 5, then the second entry at sequence 1 made with the replaced keys is delivered, then an approved entry at the tip is sent to the settle route
+- THEN the group is admitted and K is not in recovery; the delivery answers 200 `ignored` and the record holds no finding; and the entry is settled, with no operator's act
+
+#### Scenario: Admission with a head
+- GIVEN a group H the witness does not serve, a bundle of H's whole log with a head by H's witness key over its tip, and the same bundle with that head's signature altered and a receipt under K in its chain
+- WHEN the operator admits H with the first, and, on a fresh register, with the second
+- THEN with the first H is admitted and its record holds that head, and still holds it after a later settled entry is delivered; with the second H is not admitted, no group and no row is written, and K is in recovery
+
+#### Scenario: Admission behind the entry that names the witness
+- GIVEN a group whose state at sequence 1 names witness key W1 and not K
+- WHEN the operator admits it with the log to 1 and the tip at 1, and a head is asked for
+- THEN it is admitted, the command reports that the tip does not name the witness's key, and the head request is refused `not-witness`
 
 #### Scenario: Admission with a chain that ends elsewhere
 - GIVEN the same log cut at sequence 4
