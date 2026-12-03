@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE group_witness_groups SET record = $3 WHERE xid = $1 AND record = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "89f60d035b3f82528b4ec662eb06ad658e6d22ba2a2c4988ed63dda0077a9bf0"
+}

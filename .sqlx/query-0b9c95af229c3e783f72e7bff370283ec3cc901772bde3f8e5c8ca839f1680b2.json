@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO group_witness_recovery_events\n             (key, kind, cause, xid, seq, entry_hash, receipt_time, label, receipt)\n         VALUES ($1, 'started', 'unexplained-receipt', $2, $3, $4, $5, $6, $7)\n         ON CONFLICT (key, xid, seq, entry_hash, receipt_time, label)\n             WHERE cause = 'unexplained-receipt'\n         DO UPDATE SET seen = group_witness_recovery_events.seen + 1, at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Bytea",
+        "Bytea",
+        "Bytea",
+        "Bytea",
+        "Text",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0b9c95af229c3e783f72e7bff370283ec3cc901772bde3f8e5c8ca839f1680b2"
+}

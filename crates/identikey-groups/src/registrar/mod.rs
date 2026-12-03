@@ -30,13 +30,11 @@ use axum::{
 };
 use dcbor::{CBOR, Map};
 use identikey_group::{
-    Applied, Checked, Entry, Key, Presented, Reason, Rejected, UnreadableEntry, check_entry,
-    check_founding, entry, key, replay,
-    settle::{self, By, Receipt},
-    why_unreadable,
+    Applied, Checked, Entry, Key, Reason, Rejected, entry, key, settle, why_unreadable,
 };
 use sqlx::{PgConnection, PgPool};
 
+use crate::check::{check, established, read_keys, rejected, replay_whole, wants_signatures};
 use crate::wire::{
     self, ErrorName, Placed, PlacedAs, ProposalView, RawProposal, RawSettled, RawSignature,
     Refusal, Service, Status, Tip,
@@ -258,38 +256,6 @@ fn tip_of(row: Option<(i64, Vec<u8>)>) -> Option<Tip> {
     })
 }
 
-fn rejected(r: Rejected) -> Refusal {
-    Refusal::new(ErrorName::EntryRejected)
-        .reason(r.reason.name())
-        .seq(r.seq)
-}
-
-/// The four reasons that mean an entry fails only for want of signatures
-/// (profile section 3): it is open.
-fn wants_signatures(reason: Reason) -> bool {
-    matches!(
-        reason,
-        Reason::RuleNotMet
-            | Reason::GuardNotMet
-            | Reason::AcceptanceMemberUnsigned
-            | Reason::AcceptanceKeyUnsigned
-    )
-}
-
-/// The verifier's check of one entry: against the state at its parent, or
-/// with no state for a founding entry.
-fn check(
-    xid: &[u8; 32],
-    prior: Option<&Applied>,
-    op: &[u8],
-    keys: &[Key],
-) -> Result<Checked, Rejected> {
-    match prior {
-        None => check_founding(xid, op, keys).map(Checked::Applied),
-        Some(p) => check_entry(xid, &p.state, p.entry_hash(), op, keys),
-    }
-}
-
 /// What the proposal routes make of the check (profile section 3).
 enum Standing {
     Approved,
@@ -310,34 +276,6 @@ fn open_or_approved(
         Ok(Checked::Unreadable(_)) => Err(Refusal::new(ErrorName::Unreadable)),
         Err(r) if wants_signatures(r.reason) => Ok(Standing::Open),
         Err(r) => Err(rejected(r)),
-    }
-}
-
-/// Read the supplied keys, now that the check is reached. An element that
-/// is not a `Key` is a fault of the entry (group standard §13). As the
-/// verifier does for a bundle, a fault the entry has before its signatures
-/// are looked at answers first: the entry is checked with no keys, and its
-/// own reason is the answer unless that is only the key count.
-fn read_keys(
-    xid: &[u8; 32],
-    prior: Option<&Applied>,
-    op: &[u8],
-    raw: &[Vec<u8>],
-) -> Result<Vec<Key>, Refusal> {
-    let element = match raw
-        .iter()
-        .map(|k| Key::decode(k))
-        .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(keys) => return Ok(keys),
-        Err(reason) => reason,
-    };
-    match check(xid, prior, op, &[]) {
-        Err(r) if r.reason != Reason::SignatureKeyCount => Err(rejected(r)),
-        _ => Err(rejected(Rejected {
-            seq: prior.map_or(0, |p| p.seq.saturating_add(1)),
-            reason: element,
-        })),
     }
 }
 
@@ -411,24 +349,9 @@ async fn replay_chain(conn: &mut PgConnection, xid: &[u8; 32]) -> Result<Chain, 
             .map_err(|_| corrupt(xid, "keys"))?;
         settled.push((raw.op, keys));
     }
-    let presented: Vec<Presented<'_>> = settled
-        .iter()
-        .map(|(op, keys)| Presented { signed: op, keys })
-        .collect();
-    let replayed = replay(xid, &presented).map_err(|_| corrupt(xid, "replay"))?;
-    let whole = replayed.unreadable.is_none()
-        && replayed.steps.len() == rows.len()
-        && replayed
-            .steps
-            .iter()
-            .zip(&rows)
-            .all(|(step, row)| step.entry_hash().as_slice() == row.entry_hash.as_slice());
-    if !whole {
-        return Err(corrupt(xid, "chain"));
-    }
-    Ok(Chain {
-        steps: replayed.steps,
-    })
+    let hashes: Vec<&[u8]> = rows.iter().map(|row| row.entry_hash.as_slice()).collect();
+    let steps = replay_whole(xid, &settled, &hashes).ok_or_else(|| corrupt(xid, "chain"))?;
+    Ok(Chain { steps })
 }
 
 // ---------------------------------------------------------------------------
@@ -959,24 +882,4 @@ impl Registrar {
         };
         Ok(ok(StatusCode::CREATED, &placed.to_cbor()))
     }
-}
-
-/// §15 check 4: a receipt by the witness of the state before the entry,
-/// over its sequence and entry hash.
-fn established(
-    xid: &[u8; 32],
-    prior: Option<&Applied>,
-    u: &UnreadableEntry,
-    receipt: &Receipt,
-) -> bool {
-    prior.is_some_and(|p| {
-        receipt.by == By::Witness
-            && settle::receipt_verifies(
-                &p.state.policy.witness,
-                xid,
-                u.seq,
-                &u.entry.entry_hash,
-                receipt,
-            )
-    })
 }

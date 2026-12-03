@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT kind, cause, xid, seq, note, seen FROM group_witness_recovery_events\n         WHERE key = $1 ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "group_witness_recovery_events",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "cause",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "group_witness_recovery_events",
+            "name": "cause"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "xid",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "group_witness_recovery_events",
+            "name": "xid"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "seq",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "group_witness_recovery_events",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "group_witness_recovery_events",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "seen",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "group_witness_recovery_events",
+            "name": "seen"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "abd4bd1e71938a88c75a1baf9c67127a9adda28b49cfd8289e57c1d0af54e745"
+}

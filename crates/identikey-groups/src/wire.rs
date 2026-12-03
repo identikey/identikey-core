@@ -265,6 +265,68 @@ impl RawSettled {
     }
 }
 
+/// The `Settled` items of a `LogBundle` (group standard §13), for a witness
+/// to inspect and import at admission. Whether a bundle is well-formed is
+/// the verifier's answer; this reader is only used on one it called so.
+#[derive(Clone, Debug)]
+pub struct RawBundle {
+    pub entries: Vec<RawSettled>,
+    pub rival: Vec<RawSettled>,
+}
+
+impl RawBundle {
+    pub fn from_bytes(bundle: &[u8]) -> Option<RawBundle> {
+        let c = decode(bundle, MAX_BODY_DEPTH)?;
+        let f = Fields::of(&c)?;
+        f.closed(&["v", "entries", "rival", "head"])?;
+        let list = |c: &CBOR| {
+            c.as_array()?
+                .iter()
+                .map(RawSettled::from_cbor)
+                .collect::<Option<Vec<RawSettled>>>()
+        };
+        Some(RawBundle {
+            entries: list(f.get("entries")?)?,
+            rival: match f.get("rival") {
+                None => Vec::new(),
+                Some(r) => list(r)?,
+            },
+        })
+    }
+}
+
+/// The body of a head request (profile 6.6): `{ ? "nonce": bstr }`, the
+/// nonce 32 bytes. An absent nonce is 32 zero bytes.
+pub fn head_request(body: &[u8]) -> Option<[u8; 32]> {
+    let c = decode(body, MAX_REQUEST_DEPTH)?;
+    let f = Fields::of(&c)?;
+    f.closed(&["nonce"])?;
+    match f.get("nonce") {
+        None => Some([0u8; 32]),
+        Some(n) => n.as_byte_string()?.try_into().ok(),
+    }
+}
+
+/// The most keys a custody request names (profile 10.2): a full roster and
+/// an exit key.
+pub const MAX_CUSTODY_KEYS: usize = 2_049;
+
+/// The body of a custody request (profile 10.2): `{ "keys": [+ Key] }`, at
+/// most [`MAX_CUSTODY_KEYS`], each element a `Key`.
+pub fn custody_request(body: &[u8]) -> Option<Vec<identikey_group::Key>> {
+    let c = decode(body, MAX_REQUEST_DEPTH)?;
+    let f = Fields::of(&c)?;
+    f.closed(&["keys"])?;
+    let items = f.get("keys")?.as_array()?;
+    if items.is_empty() || items.len() > MAX_CUSTODY_KEYS {
+        return None;
+    }
+    items
+        .iter()
+        .map(|k| identikey_group::Key::from_cbor(k).ok())
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Response shapes
 // ---------------------------------------------------------------------------
@@ -303,6 +365,28 @@ impl PlacedAs {
             PlacedAs::Ignored => "ignored",
         }
     }
+}
+
+/// The head map of group standard §13.
+pub fn head_cbor(head: &identikey_group::Head) -> CBOR {
+    let mut m = Map::new();
+    m.insert("seq", head.seq);
+    m.insert("entry", CBOR::to_byte_string(head.entry));
+    m.insert("time", head.time);
+    m.insert("nonce", CBOR::to_byte_string(head.nonce));
+    m.insert("sig", CBOR::to_byte_string(head.sig));
+    CBOR::from(m)
+}
+
+/// The answer of the custody route (profile 10.2).
+pub fn custody_cbor(held: &[identikey_group::Key], time: u64) -> CBOR {
+    let mut m = Map::new();
+    m.insert(
+        "held",
+        CBOR::from(held.iter().map(|k| k.to_cbor()).collect::<Vec<_>>()),
+    );
+    m.insert("time", time);
+    CBOR::from(m)
 }
 
 /// `Placed` (profile 2.3).
@@ -537,6 +621,11 @@ impl Refusal {
 
     pub const fn seq(mut self, seq: u64) -> Refusal {
         self.seq = Some(seq);
+        self
+    }
+
+    pub const fn entry(mut self, entry: [u8; 32]) -> Refusal {
+        self.entry = Some(entry);
         self
     }
 

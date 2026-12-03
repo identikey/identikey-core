@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT recovering FROM group_witness_keys WHERE key = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "recovering",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "group_witness_keys",
+            "name": "recovering"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "aeff82c8deb7e91feb180db6716a3a1fa737afd711d031b3529f2356f95d3044"
+}

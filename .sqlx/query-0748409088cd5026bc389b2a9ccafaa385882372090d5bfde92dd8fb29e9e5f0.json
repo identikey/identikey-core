@@ -1,0 +1,124 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT seq, entry_hash, time, signer, label, own, receipt, op, keys\n         FROM group_witness_rows WHERE xid = $1 ORDER BY seq",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "group_witness_rows",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "entry_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "group_witness_rows",
+            "name": "entry_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "time",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "group_witness_rows",
+            "name": "time"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "signer",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "group_witness_rows",
+            "name": "signer"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "label",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "group_witness_rows",
+            "name": "label"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "own",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "group_witness_rows",
+            "name": "own"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "receipt",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "group_witness_rows",
+            "name": "receipt"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "op",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "group_witness_rows",
+            "name": "op"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "keys",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "group_witness_rows",
+            "name": "keys"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "0748409088cd5026bc389b2a9ccafaa385882372090d5bfde92dd8fb29e9e5f0"
+}

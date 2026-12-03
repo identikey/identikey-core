@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM group_witness_rows\n               WHERE xid = $1 AND seq = $2 AND entry_hash = $3\n                 AND signer = $4 AND time = $5 AND label = 'witness'\n           ) AS \"found!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "found!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int8",
+        "Bytea",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b27380d7c3e8d52d72d6d1f4097528880ba0af5ff0de014c43a38b4ed704cecb"
+}

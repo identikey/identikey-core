@@ -10,11 +10,15 @@
 //!   routes, its operator limits, and the maintenance that prunes founding
 //!   proposals.
 //!
-//! The witness role is a later module beside `registrar`, with its own
-//! tables, its own router, and its own base path.
+//! - [`witness`]: the witness role (profile section 6): its register, its
+//!   routes, receipt inspection, recovery, and the operator's admission. It
+//!   shares no table with the registrar.
 //!
 //! Every check of an entry is the `identikey-group` verifier's. Nothing in
 //! this crate re-implements a rule the verifier applies.
 
+mod check;
+
 pub mod registrar;
 pub mod wire;
+pub mod witness;

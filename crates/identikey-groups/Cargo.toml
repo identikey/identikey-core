@@ -1,6 +1,6 @@
 [package]
 name = "identikey-groups"
-description = "Services for IdentiKey groups (identikey-group-service-v1): the registrar"
+description = "Services for IdentiKey groups (identikey-group-service-v1): the registrar and the witness"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
