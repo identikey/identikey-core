@@ -35,8 +35,10 @@ Text marked `[D1]` depends on that answer and is written for option A.
 >    check value from that page into the app. Remote is off for an
 >    identity until its owner turns it on.
 > 4. **The approval is its own signature purpose.** The operational
->    key signs `dcbor(["identikey-auth/v1", "browser-approval",
->    transcript])`. The transcript binds issuer, purpose, mode,
+>    key signs a dCBOR array `["identikey-auth/v1",
+>    "browser-approval", bstr(canonical transcript bytes)]`. A third
+>    element that is the map itself is rejected. The transcript binds
+>    issuer, purpose, mode,
 >    request, server randomness, ticket, browser binding, time, XID,
 >    authority state, key, and for OIDC the client, redirect, PKCE
 >    challenge, scope, nonce and state. The identikey-auth Challenge

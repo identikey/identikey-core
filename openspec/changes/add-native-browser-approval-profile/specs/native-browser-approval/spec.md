@@ -60,9 +60,11 @@ be refused.
 
 ### Requirement: An approval is a signature over the approval transcript, under its own purpose
 
-An approval SHALL be a signature by an operational key over
-`dcbor(["identikey-auth/v1", "browser-approval", transcript])`. The
-transcript SHALL be a canonical dCBOR map holding the issuer, the
+An approval SHALL be a signature by an operational key over a dCBOR
+array of three elements: the text `identikey-auth/v1`, the text
+`browser-approval`, and a byte string whose contents are the
+canonical bytes of the approval transcript. The transcript SHALL be
+a canonical dCBOR map holding the issuer, the
 purpose (`first-party-session` or `oidc-authorization`), the mode, the
 request id, 32 bytes of issuer randomness fresh for that request, the
 ticket id, the browser binding commitment, the issuer's `iat` and
@@ -75,7 +77,16 @@ accept only canonical bytes with no unknown key, SHALL compare every
 field it set with the stored request, and SHALL keep the exact bytes
 and signature. An identikey-auth Challenge Response SHALL NOT be
 accepted as an approval, and an approval SHALL NOT verify as a
-Response.
+Response. A payload whose third element is a map, rather than a
+byte string of that map's canonical bytes, SHALL be rejected. quf.8
+SHALL publish one vector of the byte-string payload and one vector
+of that rejection.
+
+#### Scenario: An embedded map is not the payload
+
+- GIVEN an approval whose third array element is the transcript map
+- WHEN it is verified
+- THEN verification fails
 
 #### Scenario: An approval cannot move to another request
 
@@ -107,7 +118,12 @@ Response.
 
 For mode `local`, the app SHALL deliver the ticket's attach secret (at
 least 256 bits) only by asking the operating system to open the
-issuer's attach page. The page SHALL claim the ticket for the browser
+issuer's attach page, with the secret in the URL fragment. If that
+open does not deliver the fragment only to a browser in the current
+user's session, implementation SHALL stop that path and return the
+mechanism to the orchestrator. It SHALL NOT move the secret into the
+query string and SHALL NOT switch to a loopback channel on its own.
+The page SHALL claim the ticket for the browser
 that loaded it as soon as it loads, and SHALL attach a request only
 after a click in that browser. A ticket SHALL be claimed once and a
 request attached once. A claim or attachment from a second browser
@@ -208,8 +224,17 @@ provenance record, and mark the request `completed`. That transaction
 SHALL be ordered against any advance of the identity's head. The
 account session or authorization code SHALL be minted only after the
 commit, from the stored request and never from parameters the browser
-sends at completion. A request SHALL complete at most once. The app
-SHALL never receive a code or a token.
+sends at completion. Marking the request `completed` SHALL NOT by
+itself be reported as success. The issuer SHALL report success only
+after the session or the code has been issued and that response has
+been produced. If issuance fails after the commit, or the process
+stops before the response, the request SHALL stay `completed`,
+nothing further SHALL be minted, and the person SHALL be told to
+start again. A request SHALL complete at most once. The app SHALL
+never receive a code or a token. A revocation that arrives after the
+completion commit and before issuance SHALL NOT cause a second
+completion decision. The single mint MAY still proceed, and the next
+recheck SHALL end the resulting session or refuse its refresh.
 
 #### Scenario: Another browser cannot complete
 
@@ -232,6 +257,21 @@ SHALL never receive a code or a token.
 - WHEN it restarts and the browser asks again
 - THEN the answer is `already-completed`, no session or code is
   minted, and the person is told to start again
+
+#### Scenario: A failed mint is not success
+
+- GIVEN the completion commit has succeeded
+- WHEN issuance of the session or the code returns an error
+- THEN no success response is sent, the request stays `completed`,
+  and a later completion mints nothing
+
+#### Scenario: Revocation between commit and mint
+
+- GIVEN the completion commit has succeeded and the head lock is
+  released
+- WHEN the approving key is removed and issuance then runs
+- THEN that one mint may succeed, and the next refresh or sensitive
+  first-party operation ends the session
 
 #### Scenario: The code is the ordinary PKCE code
 
@@ -284,6 +324,34 @@ any claim that a passkey login of the same client would not carry.
 Approval evidence SHALL be shown only to the identity's authenticated
 owner and SHALL NOT be part of the pairwise export.
 
+The provenance record and the signed transcript SHALL be stored
+separately. The signed transcript SHALL be kept while a session or
+refresh lineage derived from that approval is live, or while a token
+issued from it is inside its validity window, or while issuance for
+that request is still in progress, or while an authorization code
+from it is unredeemed and unexpired. It SHALL also be kept until a
+failed issuance has finished and left no such lineage. After those
+intervals the issuer SHALL delete it by a bounded operator prune.
+An approval that never produces a session SHALL NOT be kept as
+indefinite forensic storage. quf.8 pins the references and any finite
+cleanup grace. The prune SHALL NOT delete a transcript that one of
+those intervals still covers.
+
+#### Scenario: Evidence outlives an unredeemed code
+
+- GIVEN an approved OIDC request whose code has been issued and not
+  redeemed
+- WHEN the operator prune runs
+- THEN the signed transcript is still stored
+
+#### Scenario: A failed issuance does not keep the transcript forever
+
+- GIVEN a `completed` request whose issuance failed and which has no
+  session, code, or token
+- WHEN the bounded prune runs after issuance has finished
+- THEN the signed transcript is deleted and the provenance record is
+  not given to a client
+
 #### Scenario: Refresh after revocation fails
 
 - GIVEN a refresh session made by a native approval
@@ -298,6 +366,31 @@ owner and SHALL NOT be part of the pairwise export.
 - WHEN their tokens are compared
 - THEN they carry the same claim names, and the native identity's
   tokens for two clients share no subject value
+
+### Requirement: An unsigned mint reveals nothing and cannot lock an identity out
+
+Minting a ticket SHALL require no signature. The response for a
+declared XID the issuer does not know SHALL match the response for a
+XID it does know in status, body shape, and timing class, and SHALL
+NOT say whether an account or an authority row exists. Admission
+volume SHALL be limited per source. The declared XID SHALL NOT be a
+quota key. Mints that name one XID SHALL NOT exhaust that identity's
+ability to mint from a different source.
+
+#### Scenario: Known and unknown identities mint alike
+
+- GIVEN one source
+- WHEN it mints a ticket for a XID the issuer knows and a ticket for
+  a XID the issuer has never stored
+- THEN both responses have the same status and body shape, and
+  neither says which XID exists
+
+#### Scenario: A flood against one XID does not block its owner
+
+- GIVEN an attacker who has used up their source's mint allowance by
+  naming the victim's XID
+- WHEN the victim mints from a different source for that same XID
+- THEN the victim's mint is accepted
 
 ### Requirement: The profile is flag-gated and waives no release gate
 

@@ -53,8 +53,9 @@ New capability `native-browser-approval`:
   from the browser into the app). It is not relay resistant against a
   victim who gives the code to an attacker or to a fake page. **This
   part is PENDING the human's decision.**
-- **A dedicated signature purpose.** The app signs
-  `["identikey-auth/v1", "browser-approval", transcript]` with the
+- **A dedicated signature purpose.** The app signs a dCBOR array
+  whose third element is a byte string of the canonical transcript,
+  domain `identikey-auth/v1` / `browser-approval`, with the
   operational key. The Challenge wire is not reused. The transcript
   binds issuer, purpose, request, server randomness, ticket, mode,
   browser binding, XID, authority state, key, time, and for OIDC the

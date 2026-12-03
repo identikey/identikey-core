@@ -78,7 +78,11 @@ with the precedent of `PURPOSE_NODE = "node-attestation"`
 (`protocol:crates/identikey-auth/src/attestation.rs:21`):
 
 ```
-ApprovalPayload := dcbor([ "identikey-auth/v1", "browser-approval", transcript_bytes ])
+ApprovalPayload := dcbor([
+  "identikey-auth/v1",
+  "browser-approval",
+  bstr(canonical ApprovalTranscript bytes)
+])
 ```
 
 Signed by exactly one operational key, with the algorithm of that
@@ -89,7 +93,10 @@ and is not required. Encodings are the existing `PublicKey` and
 `Signature` maps. A signature made for a Challenge cannot verify as
 an approval, and the reverse, because the second array element
 differs. A signer that does not know this profile cannot make an
-approval.
+approval. The third element is a byte string. An array whose third
+element is the transcript map itself is a different payload and is
+rejected. quf.8's vectors include one valid payload and that
+rejection.
 
 If a reviewer requires Challenge reuse after all, the conditions it
 would need are recorded in section 13, alternative A1.
@@ -247,8 +254,17 @@ A ticket has two secrets and one id:
 
 The OP stores only SHA-256 of each secret. Minting needs no signature:
 a ticket confers nothing until a valid approval, and the declared XID
-is enforced there. Minting is rate limited by source and by declared
-XID. Ticket lifetime is at most 120 s from mint to attach.
+is enforced there. Ticket lifetime is at most 120 s from mint to attach.
+
+**Mint admission (O3).** A mint is unauthenticated. The response for a
+declared XID the OP has never seen is the same status, the same body
+shape, and the same timing class as a mint for a XID it knows. The
+response does not say whether an account or an authority row exists.
+Volume is limited per source. The declared XID is stored on the
+ticket and is not a quota key: repeating mints that name one XID
+cannot exhaust that identity's ability to mint from another source.
+A per-source cap may throttle the caller. It may not become a shared
+cap on the named identity.
 
 **Browser binding.** When a browser creates a request, the OP sets a
 `__Host-` cookie, `HttpOnly`, `Secure`, `SameSite=Lax`, holding a
@@ -280,8 +296,10 @@ attach tab is opened by the operating system.
    once. A second attempt to attach it elsewhere cancels it.
 6. The app, polling with its app secret, receives the OP's transcript
    fields, shows the context, and on approval signs and submits.
-7. Either tab holding the binding cookie completes (section 8). The
-   other shows that the sign-in is done.
+7. Either tab holding the binding cookie completes (section 8). A tab
+   shows that the sign-in is done only after the issuer has issued
+   the session or the code and has sent that success response. The
+   `completed` row by itself is not that signal.
 
 If the app-opened browser has no pending request, the tab offers to
 start a first-party sign-in in that browser, attached to this ticket
@@ -462,18 +480,26 @@ identity. An unknown XID is refused at step 4.
 3. Write the provenance record (section 9). Move to `completed`.
    Commit.
 
-After the commit, and only then, the OP mints the account session, or
-calls `issue_code` with the stored parameters and the XID
+After the commit, and only then, the OP tries to mint the account
+session, or calls `issue_code` with the stored parameters and the XID
 (`provider.rs:374-395`) and redirects with the code and the RP's
-`state`. Completion is at most once. If the process dies between the
-commit and the response, nothing was delivered and the row is
-`completed`: the browser is told to start again. That is the chosen
-failure: a lost sign-in, never a second one.
+`state`. `completed` means the request was consumed. It does not mean
+a session or a code exists, and it is not a success response. The
+issuer reports success only after issuance has succeeded and that
+response has been produced. Completion is at most once. If the
+process dies, or issuance returns an error, between the commit and
+that response, nothing was delivered, the row stays `completed`, and
+the browser is told to start again. There is no second mint. That is
+the chosen failure: a lost sign-in, never a second one.
 
-**Order against revocation.** A head advance and a completion for the
-same XID take conflicting locks, so one is first. If completion is
-first, the session exists and the next recheck ends it (section 9).
-If the revocation is first, completion is refused.
+**Order against revocation.** A head advance and the completion
+transaction for the same XID take conflicting locks, so one is first.
+If the revocation is first, completion is refused and nothing is
+minted. If completion commits first, the lock is released before
+issuance. A revocation that lands in that gap does not cancel the
+single mint. The session or code may be issued, and the next recheck
+(section 9) ends the session or refuses the refresh. The completion
+commit itself did not create the session.
 
 **Expiry, cancel, replay.** The OP's clock decides. A request lives at
 most 300 s from attachment, and at most 600 s from creation. A ticket
@@ -486,10 +512,13 @@ secret only in memory, so an app restart abandons its tickets and they
 expire. Nothing resumes across an app restart.
 
 **Storage bounds.** Request creation and ticket minting are
-unauthenticated, so both are rate limited by source and capped per
-browser binding and per declared XID before the flag is set in
-production. Expired rows without an approval are deleted by an
-operator prune command, as the group approval attempts are.
+unauthenticated, so both are rate limited per source before the flag
+is set in production. Neither cap is keyed by declared XID (section
+6). Expired rows without an approval are deleted by an operator prune
+command, as the group approval attempts are. Signed approval evidence
+follows section 9 and is not deleted on that same sweep while a
+derived session, an unredeemed code, or an issued token from it is
+still live.
 
 ## 9. Session provenance
 
@@ -526,8 +555,15 @@ so quf.8 adds the reference.
   and must not include it in the pairwise export. Retention is O4:
   while a derived session or refresh lineage is live, or while an
   issued token from that approval is still inside its validity
-  window, then bounded pruning. quf.8 pins the references and any
-  cleanup grace. Provenance in this section is not that transcript.
+  window, then bounded pruning. That includes an approval that never
+  produced a session or a code: once issuance has failed and the
+  request is `completed`, there is no lineage to retain the
+  transcript for. Cleanup must not delete evidence while issuance
+  for that request is still in progress, or while an authorization
+  code from it is unredeemed and unexpired, or while a token issued
+  from it is inside its validity window. quf.8 pins the table
+  references and any finite grace the cleanup transaction needs.
+  Provenance in this section is not that transcript.
 - Later operations that need a user signature need their own native
   approval. A native session never causes a managed key to sign.
 
@@ -576,10 +612,12 @@ them before its act.
   to a browser in the current user's session. Confidence: medium. The
   fragment surviving every platform's open path is the doubtful part.
   Verify: open a marked URL on each platform and default browser and
-  read back what the page received. If the fragment is lost, carry the
-  attach secret in the query with `Referrer-Policy: no-referrer` and
-  `Cache-Control: no-store`, and re-argue A5. Synthesis: design.md
-  section 6 and G2.
+  read back what the page received. If the fragment is lost, or the
+  open is not confined to the current user's session, quf.8 stops
+  that path and returns the mechanism to the orchestrator. It does
+  not switch the secret to the query string and it does not switch
+  to loopback. A2 is a candidate that is not authorized. Synthesis:
+  design.md section 6 and G2. O2.
 - **H2 `claim-before-copy`.** The page can remove the fragment and
   post the claim before a person or a history sync could copy the URL.
   Confidence: medium. Verify: measure on each browser, including with
@@ -612,7 +650,8 @@ them before its act.
   rather than the OS user, so another local user's browser reaches
   it. It depends on each browser's rules for a secure page calling
   loopback, which I have not verified and which have been changing.
-  Kept as the fallback if H1 fails.
+  Not authorized. If H1 fails, quf.8 stops and the orchestrator
+  records a new mechanism decision. A2 is not that decision.
 - **A3. Request link or QR into the app** (the RFC 8628 direction, and
   what a deep link with a request id would be). Rejected: it is the
   acceptance attack. A link does not say who opened it.
