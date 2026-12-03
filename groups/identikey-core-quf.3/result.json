@@ -12,12 +12,71 @@
       "stand_in_id": "agt-quf-builder-3"
     }
   },
+  "artifacts": [
+    {
+      "path": "openspec/changes/update-native-custody-release-policy/design.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/update-native-custody-release-policy/proposal.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/update-native-custody-release-policy/specs/native-custody-release/spec.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/update-native-custody-release-policy/adr-amendments.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/update-native-custody-release-policy/tasks.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/update-native-custody-release-policy/reviews/2026-12-03-r1-advise.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/update-native-custody-release-policy/reviews/2026-12-03-r2-advise.md",
+      "role": "architecture-evidence"
+    }
+  ],
+  "evidence": {
+    "kind": "command",
+    "command": "git rev-parse e4166f01ce5ec4367b16590c66b6cb8141be9654 && git merge-base --is-ancestor d83af9337da52994d2639ad3147a58655dd78b28 e4166f01ce5ec4367b16590c66b6cb8141be9654",
+    "exit_code": 0,
+    "output_tail": "e4166f01ce5ec4367b16590c66b6cb8141be9654; ancestor d83af93 holds. Astra r2 accept is reviews/2026-12-03-r2-advise.md. No runtime test was run for this architecture node."
+  },
   "disposition": "pass",
   "promoted": false,
-  "summary": "Native custody release policy accepted by astra-arch-review r2 after one send-back. Contract only: no runtime evidence, no deploy, no fold, no bead close.",
+  "commit": {
+    "sha": "e4166f01ce5ec4367b16590c66b6cb8141be9654",
+    "paths": [
+      "groups/identikey-core-quf.3/result.json",
+      "openspec/changes/update-native-custody-release-policy/reviews/2026-12-03-r2-advise.md",
+      "openspec/changes/update-native-custody-release-policy/tasks.md"
+    ]
+  },
+  "summary": "Native custody release policy accepted by astra-arch-review r2 after one send-back. Contract only: no runtime evidence, no deploy, no fold.",
+  "signature": {
+    "mode": "stand-in",
+    "stand_in_id": "agt-quf-builder-3",
+    "content_hash": "sha256:5e9de45a620c18b0ad270c775e9846f5d5d39b48af2fc09e6dd8a525e6ee946c",
+    "signed_at": "2026-12-03T22:40:00Z"
+  },
   "raw_ref": "openspec/changes/update-native-custody-release-policy/reviews/2026-12-03-r2-advise.md",
-  "reviews": [
-    "openspec/changes/update-native-custody-release-policy/reviews/2026-12-03-r1-advise.md",
-    "openspec/changes/update-native-custody-release-policy/reviews/2026-12-03-r2-advise.md"
-  ]
+  "distilled": {
+    "disposition": "pass",
+    "summary": "Native custody release policy accepted by astra-arch-review r2 after one send-back. Contract only.",
+    "verify_command": "git rev-parse e4166f01ce5ec4367b16590c66b6cb8141be9654",
+    "verify_exit": 0,
+    "commit_sha": "e4166f01ce5ec4367b16590c66b6cb8141be9654",
+    "changed_files": [
+      "openspec/changes/update-native-custody-release-policy/design.md",
+      "openspec/changes/update-native-custody-release-policy/reviews/2026-12-03-r2-advise.md"
+    ],
+    "blockers": [],
+    "raw_ref": "openspec/changes/update-native-custody-release-policy/reviews/2026-12-03-r2-advise.md"
+  }
 }
