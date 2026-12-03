@@ -2,9 +2,10 @@
 
 This node is architecture only. It owes a reviewed contract, not code.
 
-- [ ] ASK: Human answers D1 (remote relay policy) and the off-by-default
-      sub-question in `decision.md`. Record the answer on
-      `identikey-core-quf.2` and the root bead.
+- [ ] ASK: D1 stays open. On 2026-12-03 the human left the remote
+      relay policy undecided. That does not accept RELAY-6 and does
+      not drop remote from the draft. Revise nothing in the remote
+      requirement until a later answer picks a policy.
 - [ ] Revise the remote requirement, `design.md` sections 6 to 7, and
       `adr-amendment.md` to match the D1 answer, and remove the PENDING
       mark from the requirement heading.

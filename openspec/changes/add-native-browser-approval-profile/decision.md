@@ -6,20 +6,17 @@ file.
 
 ## D1 (human): what the remote-browser journey may claim
 
-**Status: answered by Duke, 2026-12-03, in discussion with Fable 5.2.
-Answer: D, with B as separate later work.** No pairing-code journey for
-a remote browser, neither on by default nor as an opt-in. This profile
-is completed for the same-computer journey. Signing in on another
-computer is to be served by a passkey admitted to the native identity
-as a sign-in-only operational key (option B), under a new intention.
-Duke's reasons: a journey an attacker can talk a person through is not
-shipped behind a warning, and typing a code is acceptable only for
-introducing one of our apps to another. This reverses the steer below
-on remote scope. Record and journey matrix:
-`docs/shapes/sign-in.md`. The contract has not yet been revised
-to match; that is the resumable work in `tasks.md`, followed by one
-fresh independent read. Whether `mode` stays in the transcript for a
-later mechanism is for that revision and its review.
+**Status: open. Blocks activation.** A later human reply on
+2026-12-03 was "Leave undecided; continue independent work"
+(`steer.md`, "Human response"). The ASK stays open. Remote text stays
+in this draft. RELAY-6 is not accepted. The profile is not cut to
+same-computer only.
+
+An earlier note in this section, and commit `7492320`, record option
+D (no pairing-code remote journey; passkeys under a new intention).
+That note is not applied. The paragraph under this status is that
+earlier note, kept so the conflict is visible. This lane does not
+revise the remote requirement to D or to A.
 
 The text below is the question as it was asked. The steer of 2026-12-03 put remote
 browsers in the first release and said that is "not acceptance of a
