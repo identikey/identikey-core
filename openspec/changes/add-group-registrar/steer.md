@@ -40,3 +40,35 @@
   stays with the human. The orchestrator asked that `design.md` say what
   would be cached if a chain grows long; it does, under "State at a
   parent".
+- Drop path (orchestrator), DECISION 9 on bead identikey-core-rd3, after
+  the third advise sent back (`reviews/2026-12-02-advise-3.md`: a
+  request that deletes its own target cannot both refuse and keep the
+  drop; the sweep's clock). It narrows DECISION 8 and keeps its rule that
+  a drop is a deletion. Not this lane's recommendation (a drop run as its
+  own transaction before a write), because a refused request could still
+  change the group. No request ever deletes a stale founding proposal,
+  inside its transaction or beside it; the sweep is removed. A founding
+  proposal that exists is held, readable, mergeable, and counted,
+  whatever its age, and no request path reads the clock to judge its age
+  (the `exp` expiry reading is separate and unchanged). Stale founding
+  proposals are removed only by an operator's maintenance subcommand of
+  `identikey-server`, wired like `check-clients`
+  (`group-registrar prune-founding`), not an HTTP route and not
+  triggered by traffic: per candidate group one transaction, try-lock
+  and skip if busy, clock read after the lock, row re-read, delete if
+  still unsettled and stored at least 30 days earlier, commit; a scan
+  before the lock is only a candidate list; it reports deleted and
+  skipped. The count rises only under the pool lock at admission and
+  falls only under a group lock (a settlement or the maintenance
+  deletion). When the pool is full a new founding proposal is refused
+  `limit` and stays refused until the operator prunes or proposals
+  settle. The one deletion inside a request is a settled founding
+  delivery removing its own proposal rows. Why: the profile only says a
+  registrar "may drop" one after a time its operator states; the 30 days
+  are garbage collection, not abuse protection (a party filling the pool
+  on purpose refills it at once; the answer is the operator's limits,
+  profile section 9); with no clock and no deletion on a request path a
+  refusal has nothing to roll back, a held proposal's answer never
+  depends on a clock, and neither counterexample has a path. The
+  `Service` map has no retention field, so `GET R/service` states
+  nothing about it.

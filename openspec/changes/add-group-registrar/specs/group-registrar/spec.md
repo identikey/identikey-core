@@ -308,9 +308,9 @@ settled readable entry), `superseded` (an entry after the founding one
 whose parent is no longer the tip), `expired` (`exp` earlier than the
 registrar's clock), then `approved` or `open` as the check against the
 state at the tip found it. The registrar SHALL NOT forget a superseded
-or expired proposal. It MAY drop a founding proposal that has not
-settled, by deleting it, no sooner than 30 days after it was first
-stored and only as "Each request is all or nothing" says.
+or expired proposal. A founding proposal it still holds SHALL be
+answered as held, whatever its age; it is dropped only by deletion, by
+the operator's maintenance ("Pruning founding proposals").
 
 #### Scenario: proposal-status-order
 - GIVEN a proposal whose parent is no longer the tip and whose `exp` has passed
@@ -458,41 +458,22 @@ own group's turn and never before it. No request that holds the
 founding-pool turn SHALL wait for another group's turn. The count SHALL
 be of the founding proposals the registrar holds that are not settled.
 
-Dropping a founding proposal is a deletion of it, and nothing else
-drops one (DECISION 8 on bead identikey-core-rd3). Until a request
-deletes it, an unsettled founding proposal SHALL be fully held: it is
-read, merged into, and counted toward the limit like any other, however
-long ago it was stored. Only a request that holds that group's turn
-SHALL delete it: a request for that group, or a request that holds the
-founding-pool turn and has taken that group's turn by a try that does
-not wait. The registrar's clock decides only when a founding proposal
-MAY be deleted: when it was first stored at least 30 days before the
-clock as read after the deleting request holds the group's turn. Every
-request that takes a group's turn to change the group SHALL, before it
-reads the group, delete that group's founding proposal if by its clock
-the proposal may be deleted; a read, which holds no turn, deletes
-nothing. A request that holds the founding-pool turn MAY delete, before
-it counts, founding proposals of other groups that may be deleted, each
-under that group's turn taken by a try that does not wait. A clock that
-goes backwards, or that differs between processes, can only delay a
-deletion; it SHALL NOT bring a deleted proposal back and SHALL NOT
-change an answer about a proposal that is still held. The count rises
-only under the founding-pool turn and falls only under a group's turn,
-so the limit holds with no assumption about time.
+No request SHALL delete a founding proposal that has not settled, inside
+its transaction or beside it, and no request SHALL read a clock to judge
+a founding proposal's age (DECISION 9 on bead identikey-core-rd3, which
+narrows DECISION 8). A founding proposal the registrar still holds SHALL
+be fully held, whatever its age: it is read, merged into, and counted
+toward the limit like any other. The one deletion a request makes is a
+settled founding delivery removing its XID's founding proposal, as part
+of that successful write. The count rises only under the founding-pool
+turn, when a founding proposal is admitted, and falls only under a
+group's turn, when a founding entry is settled or the maintenance of
+"Pruning founding proposals" deletes one, so the limit holds with no
+assumption about time.
 
-Deleting a founding proposal SHALL NOT remove or hide a settled entry
-the registrar holds for that XID; a settled founding entry is answered
-from the chain whether or not a proposal row is left beside it. A
-founding entry submitted after its proposal was deleted SHALL be stored
-as a new proposal, first stored at that request, and SHALL NOT be merged
-with the signatures the deleted one carried.
-
-The cost is stated plainly: a stale founding proposal can stay held and
-counted toward the limit until a request deletes it, which may be long
-after 30 days, and while its group's turn is busy a submission that
-would have deleted it cannot, and may be refused `limit`. The profile
-says a registrar "may drop" one after a stated time, which this is
-within.
+The cost is stated plainly: when the founding pool is full, a new
+founding proposal is refused 429 `limit`, and the pool stays full until
+the operator prunes or proposals settle. No traffic frees room.
 
 #### Scenario: refusal-changes-nothing
 - GIVEN any group
@@ -509,33 +490,78 @@ within.
 - WHEN founding entries of two different XIDs are submitted at the same time, many times over
 - THEN exactly one is stored each time and the other is refused `limit`, and the pool never holds more than 1,024
 
-#### Scenario: Founding proposal past 30 days, not yet deleted
-- GIVEN a founding proposal first stored more than 30 days ago on the registrar's clock, not settled, whose row no request has deleted
-- WHEN a client reads it or counts the founding pool, with no request for its group running
-- THEN it is answered as held with the status the check gives, and it counts toward the limit
+#### Scenario: Old founding proposal on the request path
+- GIVEN a founding proposal first stored more than 30 days ago, not settled, and no maintenance run since
+- WHEN a client adds a valid signature to it, and then reads it and counts the founding pool
+- THEN the signature is merged, the read shows it with the status the check gives, and it counts toward the limit
 
-#### Scenario: Deletion and a signature merge race
-- GIVEN a founding proposal first stored more than 30 days ago, not settled
-- WHEN a request that may delete it and a request adding a signature to it run at the same time
-- THEN if the deletion holds the group's turn first, the proposal is gone and the signature request is answered 404 `unknown-proposal`
-- AND if the signature request holds the group's turn first and its own clock, read after it holds the turn, makes the proposal eligible, it deletes the proposal and answers 404 `unknown-proposal`
-- AND if the signature request holds the group's turn first and its clock does not make the proposal eligible, the signature is merged and committed, and a deletion after it removes the proposal with the merged signature
+#### Scenario: Pool full until pruned
+- GIVEN 1,024 held founding proposals not settled, some stored more than 30 days ago
+- WHEN a founding entry of a new XID is submitted, then the operator prunes, then it is submitted again
+- THEN the first submission is refused 429 `limit` and changes nothing, and the second is stored if the prune deleted at least one
 
-#### Scenario: Deletion and a settled founding delivery race
-- GIVEN a founding proposal first stored more than 30 days ago, not settled
-- WHEN a request that may delete it and the delivery of a settled founding entry for that XID run at the same time
-- THEN if the deletion holds the group's turn first, the proposal is gone and the delivery is placed as for a registrar that held nothing for the XID
-- AND if the delivery holds the group's turn first, the founding entry is settled and served from the chain, the proposal is no longer an unsettled founding proposal, so it is not eligible for deletion and leaves the count, and the settled view is answered from then on
+### Requirement: Pruning founding proposals
 
-#### Scenario: Clock that goes backwards
-- GIVEN 1,024 held, unsettled founding proposals, one of them first stored more than 30 days ago by the clock of one process
-- WHEN another process whose clock reads earlier handles a founding submission for a new XID
-- THEN it does not delete that proposal, it refuses the submission `limit`, and every held proposal is answered as before
+The registrar SHALL drop a founding proposal that has not settled only
+by an operator's maintenance operation, never by a request and never
+because of traffic: the subcommand `identikey-server group-registrar
+prune-founding`, which is not an HTTP route. It SHALL handle each
+candidate group in one transaction of its own: take that group's turn by
+a try that does not wait, and skip the group if the turn is busy; read
+the clock after it holds the turn; re-read the founding proposal row;
+delete it if it is still a founding proposal that has not settled and
+was first stored at least 30 days before that reading; commit. A list of
+candidates made before a group's turn is held SHALL decide nothing. It
+SHALL report, by XID, what it deleted and what it skipped and why
+(busy, settled, gone, or too new). It SHALL NOT hold more than one
+group's turn at a time and SHALL NOT take the founding-pool turn.
 
-#### Scenario: Submitted again after deletion
-- GIVEN a founding proposal that was deleted after carrying two signatures
-- WHEN the same founding entry is submitted again with one signature
-- THEN it is stored as a new proposal first stored at that request, it carries one signature, and its 30 days start again
+A clock that goes backwards, or that reads differently in another
+process, can only delay a deletion; it SHALL NOT bring a deleted
+proposal back, and no answer about a proposal still held depends on it.
+Deleting a founding proposal SHALL NOT remove or hide a settled entry
+the registrar holds for that XID. A founding entry submitted after its
+proposal was deleted SHALL be stored as a new proposal, first stored at
+that request, and SHALL NOT be merged with the signatures the deleted
+one carried.
+
+#### Scenario: Age at the edge
+- GIVEN two unsettled founding proposals, one first stored 30 days less one second before the maintenance clock and one 30 days and one second before it
+- WHEN the operator prunes
+- THEN the older is deleted and reported deleted, and the newer is held and reported too new
+
+#### Scenario: Clock moved backwards between scan and lock
+- GIVEN an unsettled founding proposal that is more than 30 days old by the clock of the candidate scan
+- WHEN the clock read after its group's turn is held puts it under 30 days
+- THEN it is not deleted, it is reported too new, and every answer about it is as before
+
+#### Scenario: Busy group skipped
+- GIVEN an old unsettled founding proposal whose group's turn another request holds
+- WHEN the operator prunes
+- THEN it is not deleted and is reported busy, and the prune does not wait for that turn
+
+#### Scenario: Prune and a signature merge race
+- GIVEN an old unsettled founding proposal
+- WHEN the prune of its group and a request adding a valid signature to it run at the same time
+- THEN if the prune commits first, the signature request is answered 404 `unknown-proposal`, and so is every later one
+- AND if the merge commits first, the signature is merged and answered, and the prune, re-reading the row under the turn, deletes it with the merged signature
+
+#### Scenario: Prune and a settled founding delivery race
+- GIVEN an old unsettled founding proposal
+- WHEN the prune of its group and the delivery of a settled founding entry for that XID run at the same time
+- THEN if the prune commits first, the delivery is placed as for a registrar that held nothing for the XID, and the settled view is served from then on
+- AND if the delivery commits first, the founding entry is settled and its proposal row deleted with it, the prune finds no unsettled founding proposal and reports it settled or gone, and the settled view is served from then on
+
+#### Scenario: Prune and a resubmission race
+- GIVEN an old unsettled founding proposal that carries two signatures
+- WHEN the prune of its group and a submission of the same founding entry signed by a third member run at the same time
+- THEN if the prune commits first, the submission stores a new proposal first stored at that request with that one signature, which the prune, having committed, does not touch
+- AND if the submission commits first, the third signature is merged into the held proposal (three signatures, `stored_at` unchanged), and the prune, re-reading it, deletes it
+
+#### Scenario: Pool at the cap before and after a prune
+- GIVEN 1,024 held unsettled founding proposals, three of them older than 30 days and one of those three in a busy group
+- WHEN the operator prunes
+- THEN two are deleted, one is reported busy, the count is 1,022, and two new founding proposals can be admitted before the next is refused `limit`
 
 ### Requirement: Registrar operator limits
 
@@ -547,7 +573,7 @@ a request turned away for one with 429 `limit` and change nothing.
 | Request body | 131,072 bytes |
 | Proposals at a group's tip with status `open` or `approved` | 64. A new proposal past it is refused; a merge into a held one is not. |
 | Founding proposals not settled, over all groups | 1,024 |
-| How long an unsettled founding proposal is kept | Dropped no sooner than 30 days after it was stored, by a request that holds its group's turn |
+| How long an unsettled founding proposal is kept | Held, whatever its age, until the operator's maintenance deletes it, no sooner than 30 days after it was stored ("Pruning founding proposals") |
 
 The registrar SHALL NOT turn away a settled entry or a rival for a
 limit other than the body size, so no finding is hidden from its
