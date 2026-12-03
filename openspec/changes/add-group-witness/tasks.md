@@ -1,6 +1,6 @@
 # Tasks
 
-- [ ] Advise on this change by `astra-arch-review` before `act` (rigor architecture, blast durability). Tick only from the reader's written verdict under `reviews/`.
+- [x] Advise on this change by `astra-arch-review` before `act` (rigor architecture, blast durability). Accepted at `1b86837` on the third read (`reviews/2026-12-02-advise-3.md`), no required changes.
 - [x] Required changes 1 to 6 of the first advise (`reviews/2026-12-02-advise.md`, send-back at `2274276`). Done 2026-12-02 in `design.md` ("After the first advise") and the delta. Admission no longer refuses a tip that does not name the key, on the orchestrator's note.
 - [x] Required change 1 of the second advise (`reviews/2026-12-02-advise-2.md`, send-back at `23634cf`): a valid chain for the second `witness-admission` fixture. Done 2026-12-02 by DECISION 12 (orchestrator, `steer.md`), with both successor chains walked in `design.md`.
 - [ ] Migration `0012_group_witness.sql` (or the next number free in both `crates/identikey-keys/migrations` and `identikey_keys::MIGRATOR`, whose inline version 10 has no file; check both just before commit): the four tables, constraints, index, and two triggers of `design.md`.
