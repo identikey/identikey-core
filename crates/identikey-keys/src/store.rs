@@ -589,6 +589,35 @@ impl KeysStore {
         Ok(row.map(|rec| rec.present.unwrap_or(false)))
     }
 
+    /// The Ed25519 public keys of every account whose signing key this
+    /// service holds (a custody record with a managed-key blob): at C2 the
+    /// operational key of its XID document, and for any other document, or
+    /// a C2 one whose operational key cannot be read, every Ed25519 signing
+    /// key in it. Errs toward reporting a key. Reads no blob.
+    pub async fn managed_ed25519_publics(&self) -> Result<Vec<[u8; 32]>, StoreError> {
+        let documents = sqlx::query_scalar!(
+            "SELECT xid_document FROM custody_records WHERE managed_key_blob IS NOT NULL"
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut held = Vec::new();
+        for bytes in documents {
+            let document = decode_document(&bytes)?;
+            if let Ok(public) = crate::operational_ed25519_public(&document) {
+                held.push(public);
+                continue;
+            }
+            for key in document.keys() {
+                if let bc_components::SigningPublicKey::Ed25519(public) =
+                    key.public_keys().signing_public_key()
+                {
+                    held.push(*public.data());
+                }
+            }
+        }
+        Ok(held)
+    }
+
     pub async fn insert_passkey(
         &self,
         xid: Xid,

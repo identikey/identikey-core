@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT xid_document FROM custody_records WHERE managed_key_blob IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "xid_document",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "custody_records",
+            "name": "xid_document"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6d1d98abe47bb1ca5434289cf01c3f74f6e4c53d7f3186b2519ca583159f44f3"
+}

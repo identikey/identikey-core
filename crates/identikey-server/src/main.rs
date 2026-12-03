@@ -19,6 +19,7 @@ mod clients;
 mod device_passkeys;
 mod email_link;
 mod encapsulation;
+mod group_witness;
 mod local_register;
 mod managed_challenge;
 mod pages;
@@ -1926,6 +1927,18 @@ async fn main() -> Result<(), BoxError> {
     if std::env::args().nth(1).as_deref() == Some("group-registrar") {
         return group_registrar_command(std::env::args().nth(2).as_deref()).await;
     }
+    if std::env::args().nth(1).as_deref() == Some("group-witness") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        // The operator reads these: the message, not its debug form.
+        match group_witness::command(&args).await {
+            Ok(true) => return Ok(()),
+            Ok(false) => std::process::exit(1),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -1948,6 +1961,12 @@ async fn main() -> Result<(), BoxError> {
     // Exactly `1` mounts the group registrar; any other value fails boot.
     let group_registrar = identikey_groups::registrar::flag_from_env(
         std::env::var(identikey_groups::registrar::FLAG)
+            .ok()
+            .as_deref(),
+    )?;
+    // The same for the group witness.
+    let group_witness = identikey_groups::witness::flag_from_env(
+        std::env::var(identikey_groups::witness::FLAG)
             .ok()
             .as_deref(),
     )?;
@@ -2005,6 +2024,29 @@ async fn main() -> Result<(), BoxError> {
         provider.register(client);
     }
 
+    // The witness refuses an unsafe database, loads or creates its key, and
+    // enrols it before a port is bound. Unset, no witness table is touched
+    // and no key is loaded or created.
+    let witness = if group_witness {
+        let custodian = Arc::new(group_witness::ServerCustodian::new(
+            store.clone(),
+            provider.clone(),
+        ));
+        let witness = group_witness::mount(
+            store.pool().clone(),
+            std::env::var(identikey_groups::witness::KEY_ENV)
+                .ok()
+                .as_deref(),
+            data_path,
+            custodian,
+        )
+        .await?;
+        tracing::info!("group witness mounted at /group-witness");
+        Some(witness)
+    } else {
+        None
+    };
+
     let local_register =
         local_register::flag_from_env(std::env::var("IDENTIKEY_LOCAL_REGISTER").ok().as_deref())?;
     let addr = bind_addr()?;
@@ -2031,17 +2073,20 @@ async fn main() -> Result<(), BoxError> {
     }
     axum::serve(
         listener,
-        with_group_registrar(
-            router_with_keyring(
-                store,
-                provider,
-                dev_login,
-                webauthn,
-                Arc::new(account::AccountSessions::default()),
-                managed_keys,
-                local,
+        group_witness::with_group_witness(
+            with_group_registrar(
+                router_with_keyring(
+                    store,
+                    provider,
+                    dev_login,
+                    webauthn,
+                    Arc::new(account::AccountSessions::default()),
+                    managed_keys,
+                    local,
+                ),
+                registrar_pool,
             ),
-            registrar_pool,
+            witness,
         ),
     )
     .with_graceful_shutdown(shutdown_signal())
@@ -6310,5 +6355,185 @@ mod tests {
         assert!(!flag_from_env(None).unwrap());
         assert!(flag_from_env(Some("1")).unwrap());
         assert!(flag_from_env(Some("true")).is_err());
+    }
+
+    fn witness_data_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "identikey-server-witness-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The group witness's mount: off is 404 for the base path and every
+    /// path under it, touches no witness table, and creates no key; on
+    /// creates the key file, serves the profile's `Service` map, and
+    /// leaves the rest of the app as it was.
+    #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+    async fn group_witness_mount(pool: sqlx::PgPool) {
+        use axum::body::Body;
+        use identikey_groups::witness::KEY_FILE;
+        use tower::ServiceExt;
+        let get = |app: &Router, path: &str, method: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::empty())
+                .unwrap();
+            app.clone().oneshot(request)
+        };
+        let dir = witness_data_dir("mount");
+        let store = KeysStore::from_pool(pool.clone());
+        let off = group_witness::with_group_witness(test_router(store.clone()), None);
+        for path in [
+            "/group-witness",
+            "/group-witness/",
+            "/group-witness/service",
+            "/group-witness/groups/x/settle",
+            "/group-witness/custody",
+        ] {
+            for method in ["GET", "POST"] {
+                let response = get(&off, path, method).await.unwrap();
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
+            }
+        }
+        assert_eq!(
+            get(&off, "/health", "GET").await.unwrap().status(),
+            StatusCode::OK
+        );
+        let keys: i64 = sqlx::query_scalar("SELECT count(*) FROM group_witness_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(keys, 0);
+        assert!(!dir.join(KEY_FILE).exists());
+
+        let custodian = Arc::new(group_witness::ServerCustodian::new(
+            store.clone(),
+            test_provider(),
+        ));
+        let witness = group_witness::mount(pool.clone(), None, &dir, custodian)
+            .await
+            .unwrap();
+        assert!(dir.join(KEY_FILE).exists());
+        assert!(!witness.recovering().await.unwrap());
+        let on = group_witness::with_group_witness(
+            with_group_registrar(test_router(store), None),
+            Some(witness),
+        );
+        let response = get(&on, "/group-witness/service", "GET").await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/cbor"
+        );
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        let response = get(&on, "/group-witness/nothing", "GET").await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        // The registrar beside it is still off, and the app is as it was.
+        assert_eq!(
+            get(&on, "/group-registrar/service", "GET")
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(&on, "/health", "GET").await.unwrap().status(),
+            StatusCode::OK
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn group_witness_flag_is_exact() {
+        use identikey_groups::witness::flag_from_env;
+        assert!(!flag_from_env(None).unwrap());
+        assert!(flag_from_env(Some("1")).unwrap());
+        assert!(flag_from_env(Some("true")).is_err());
+    }
+
+    /// The custody route over the server's custodian: the witness key, the
+    /// OP's signing key, and the managed key of a hosted account are held;
+    /// a stranger's key and the key of an account that left for
+    /// self-custody are not.
+    #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+    async fn group_witness_custody(pool: sqlx::PgPool) {
+        use axum::body::Body;
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use dcbor::{CBOR, Map};
+        use identikey_groups::witness::Key;
+        use tower::ServiceExt;
+        let dir = witness_data_dir("custody");
+        let store = KeysStore::from_pool(pool.clone());
+        let operational = OperationalEd25519::generate();
+        let doc = c2_native(&PrivateKeyBase::new(), operational.public_keys()).unwrap();
+        store
+            .create_managed(CustodyRung::C2, &doc, b"private-blob")
+            .await
+            .unwrap();
+        let managed = Key::Ed25519(operational_ed25519_public(&doc).unwrap());
+
+        let provider = test_provider();
+        let jwks: serde_json::Value = serde_json::from_str(&provider.jwks_json()).unwrap();
+        let x = URL_SAFE_NO_PAD
+            .decode(jwks["keys"][0]["x"].as_str().unwrap())
+            .unwrap();
+        let op_key = Key::Ed25519(x.try_into().unwrap());
+
+        let custodian = Arc::new(group_witness::ServerCustodian::new(store.clone(), provider));
+        let witness = group_witness::mount(pool, None, &dir, custodian)
+            .await
+            .unwrap();
+        let own = witness.key().clone();
+        let stranger = Key::Ed25519([9u8; 32]);
+        let app = group_witness::with_group_witness(test_router(store), Some(witness));
+
+        let asked = [
+            stranger.clone(),
+            managed.clone(),
+            own.clone(),
+            op_key.clone(),
+        ];
+        let mut body = Map::new();
+        body.insert(
+            "keys",
+            CBOR::from(asked.iter().map(Key::to_cbor).collect::<Vec<_>>()),
+        );
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/group-witness/custody")
+                    .body(Body::from(CBOR::from(body).to_cbor_data()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let answer = CBOR::try_from_data(&bytes).unwrap();
+        let held: Vec<Key> = answer
+            .as_map()
+            .unwrap()
+            .iter()
+            .find(|(k, _)| k.as_text() == Some("held"))
+            .map(|(_, v)| v.as_array().unwrap().to_vec())
+            .unwrap()
+            .iter()
+            .map(|k| Key::from_cbor(k).unwrap())
+            .collect();
+        assert_eq!(held, [managed, own, op_key]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
