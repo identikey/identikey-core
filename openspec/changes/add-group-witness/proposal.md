@@ -1,6 +1,11 @@
 # add-group-witness
 
-> **PENDING**
+> **ACTIVE BUILD**
+
+Activated 2026-12-02 under the campaign grant on bead identikey-core-rd3
+(GRANT 2026-12-02, "run this whole intention"), after preparation. The
+orchestrator's brief for node rd3.3 says the grant covers activating
+this change. `act` still waits for the reader's accept.
 
 **Rigor:** architecture
 
