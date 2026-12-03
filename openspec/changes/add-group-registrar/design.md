@@ -140,8 +140,9 @@ CREATE INDEX group_registrar_proposals_founding
   store time, which stays true while the parent is the tip because the
   check reads no clock.
 - `stored_at` is the registrar's own clock, not `now()` of the
-  database, so the 30-day drop of a founding proposal is decided by the
-  same clock as every other expiry and a test can move it.
+  database, so whether a founding proposal may be deleted is decided by
+  the same clock as every other expiry and a test can move it. The clock
+  never decides an answer about a row that exists ("One at a time").
 - Migration `0011_group_registrar.sql`. Version 10 is the inline
   password migration of `MIGRATOR` (above), so 0010 is taken although no
   file has that number. Another session may take 0011 first; the number
@@ -150,46 +151,88 @@ CREATE INDEX group_registrar_proposals_founding
 ## One at a time
 
 **The group's turn.** Every request that can write opens a `READ
-COMMITTED` transaction and takes `pg_advisory_xact_lock(class, id)` for
-its XID before it reads anything, where `class` is a constant for the
-registrar and `id` is the first four bytes of the XID. Every statement
-after the lock sees what the previous holder committed. Two groups whose
-ids collide wait for each other and nothing else. The witness takes the
-same kind of lock with its own `class`, so the two roles never wait on
-each other.
+COMMITTED` transaction and takes `pg_advisory_xact_lock(GROUP, id)` for
+its XID before it reads anything, where `GROUP` is a lock class constant
+of the registrar and `id` is the first four bytes of the XID. Every
+statement after the lock sees what the previous holder committed. Two
+groups whose ids collide wait for each other and nothing else. The
+witness takes the same kind of lock with its own class, so the two roles
+never wait on each other.
 
 **The founding pool's turn.** A request that is about to store a *new*
 founding proposal (not a merge into one it holds) also takes
-`pg_advisory_xact_lock(class, POOL)`, a second id reserved for the pool,
-after it holds its group's turn. Under it, it counts the founding
-proposals that are not settled and not dropped, and stores or refuses
-`limit`. Lock order is always group, then pool. Nothing that holds the
-pool's turn waits for a group's turn, so the order cannot cycle. Every
-increase of the count happens under the pool's turn, so two founding
-submissions of different XIDs cannot both see room for one. The count
-can only fall outside the pool's turn (a founding delivery settles one,
-time drops one), so a concurrent fall can make a submission refuse when
-it need not have, and never makes one admit past the limit.
+`pg_advisory_xact_lock(POOL, 0)`, where `POOL` is a lock class of its
+own, distinct from `GROUP` and from the witness's class, so no group's
+`id` can ever be the pool. It takes it after it holds its group's turn.
+Under it, it counts the founding proposals held and not settled, and
+stores or refuses `limit`. Lock order is always group, then pool.
+Nothing that holds the pool's turn waits for a group's turn (it only
+tries one, below), so the order cannot cycle.
 
-**Dropping.** A founding proposal is dropped when `stored_at` plus 30
-days is at or before the registrar's clock and the registrar holds no
-settled entry with its hash. Dropping is a rule every query applies, not
-a deletion: every route answers as if the row were absent, and the count
-leaves it out. So whether a dropped row is still in the table changes no
-answer, and no request has to touch another group to keep an answer
-right. Rows are removed in two places, each under the right turn:
+**The count, and why the cap holds.** The count is the number of rows
+in `group_registrar_proposals` with `parent IS NULL`. A settled founding
+delivery deletes its XID's founding proposal rows in the same write that
+stores the entry, so every founding row is unsettled and the count needs
+no join. The count rises only by an insert under the pool's turn. It
+falls only by a deletion under some group's turn: a settled founding
+delivery, or the drop below. So two founding submissions of different
+XIDs cannot both see room for one, and a concurrent fall can make a
+submission refuse when it need not have, never admit past the limit.
+None of this reads a clock.
 
-- A request that holds a group's turn deletes that group's dropped
-  founding proposal before it reads the group. A founding submission
-  for that XID then stores a fresh row with a fresh `stored_at`.
-- A founding submission that holds the pool's turn removes up to 16
-  dropped founding proposals of other groups. For each it takes that
-  group's turn with `pg_try_advisory_xact_lock` and skips the row if the
-  group is busy. A try never waits, so the lock order holds.
+**Dropping is deletion** (DECISION 8). A founding proposal is held,
+read, merged into, and counted until a request deletes its row. A row
+*may* be deleted when `stored_at + 30 days <= now`, where `now` is the
+clock read after the deleting request holds that group's turn. Two
+places delete, each under that group's turn:
 
-All of it is inside the request's transaction, so a refused submission
-rolls its deletions back with everything else. Since dropped rows answer
-nothing, a rolled-back deletion changes no answer either.
+- Every write request for a group (a submission, a signature, a
+  delivery), once it holds the group's turn and has read the clock,
+  deletes that group's founding proposal if it may be deleted, and only
+  then reads the group. So a writer never acts on a founding proposal its
+  own clock has passed. A founding submission for that XID then stores a
+  fresh row with a fresh `stored_at`, and the signatures of the deleted
+  row are gone with it.
+- A founding submission that holds the pool's turn deletes up to 16
+  founding proposals of other groups that may be deleted, oldest
+  `stored_at` first (the partial index). For each it takes that group's
+  turn with `pg_try_advisory_xact_lock(GROUP, id)`, skips the row if the
+  group is busy, and otherwise re-reads the row under that turn before
+  deleting it (it may have settled or been deleted between the select
+  and the lock). A try never waits, so the lock order holds. Then it
+  counts.
+
+Reads (`REPEATABLE READ, READ ONLY`, no turn) delete nothing and answer
+from the rows that exist. All deletions are inside the request's
+transaction, so a refused submission rolls them back with everything
+else, and the rows are as they were.
+
+What the clock can and cannot do. It decides only *whether a row may be
+deleted*, and is read under the group's turn. A clock that goes
+backwards, or reads earlier in one process than in another, makes a
+deletion happen later, never earlier than 30 days after `stored_at` by
+that clock, and never brings back a deleted row: a deleted row is gone,
+and only a fresh submission makes a new one. No answer about a row that
+exists depends on the clock beyond the expiry of 5.6, which founding
+proposals do not have (`exp` is NULL). So the reader's two
+counterexamples of the second advise do not arise: a delayed signature
+request is answered by the row as it stands after its own lock and
+clock, with or without a cleanup having run, and a backward clock cannot
+make a dropped row count again.
+
+The cost. A stale founding proposal stays held and counted until a
+request for its group, or a founding submission's sweep, deletes it. A
+registrar whose pool is full of stale proposals frees room on the next
+founding submission (the sweep runs before the count). A pool held full
+by fresh ones is the section 9 exposure "Limits" names.
+
+**A settled founding delivery and a deletion.** The delivery and the
+deletion both hold the group's turn, so they are serialized. Deletion
+first: the delivery finds no proposal and is placed as for a registrar
+that held nothing for the XID. Delivery first: the entry is stored in
+the chain and the founding rows of the XID are deleted with it; the
+settled view is served from `group_registrar_entries`, which no drop
+touches. Deleting a proposal row never removes or hides an entry row.
 
 **Reads.** A read runs in one `REPEATABLE READ, READ ONLY` transaction,
 so a bundle, a list, or a view is one state of the group. A writer never
@@ -260,8 +303,9 @@ entry (5.5 step 4 after `why_unreadable`, 5.8 step 4) or the signature
 settled lookup, a held entry, the parent, or expiry.
 
 When the check is reached and an element is not a `Key`, the registrar
-does what the verifier does for a bundle (`verify.rs` `key_fault`), with
-public calls only: it runs `check_founding` or `check_entry` on the entry
+follows the verifier's bundle path (`verify.rs` `key_fault`), with public
+calls only, which preserves step precedence (the reason given may differ
+in wording from the bundle verifier's, the step it belongs to does not): it runs `check_founding` or `check_entry` on the entry
 with no keys. If that fails with anything but `signature-key-count`, the
 entry has a fault of steps 1 to 3 (or a limit of step 4 that comes
 before the signatures), and that reason is the answer. Otherwise the
@@ -375,8 +419,8 @@ that reason (5.8 step 4), which is what `check_entry` returns.
 |---|---|---|
 | Request body | 131,072 bytes | The profile's floor (2.1): the largest signed entry with its keys. A longer body is `limit` before it is decoded. |
 | Live proposals at a tip | 64 | Bounds the list, which has no paging (5.6). A merge into a held proposal is not limited, so a limit never stops a signature. |
-| Unsettled founding proposals, all groups | 1,024 | Founding takes nothing but its own keys (section 9). Counted and admitted under the pool's turn ("One at a time"). Settled and dropped ones are not counted. |
-| Keep an unsettled founding proposal | 30 days on the registrar's clock | 5.5 lets an operator drop it after a stated time. Dropped by rule, not by deletion ("One at a time"). |
+| Unsettled founding proposals, all groups | 1,024 | Founding takes nothing but its own keys (section 9). Counted and admitted under the pool's turn ("One at a time"). A settled founding entry deletes its proposal row, and a dropped one is a deleted row, so neither is counted. |
+| Keep an unsettled founding proposal | Dropped no sooner than 30 days after it was stored, by a request that holds its group's turn | 5.5 lets an operator drop it after a stated time. Dropping is deletion (DECISION 8); until then it is held and counted. |
 
 No limit on settled entries or rivals beyond the body size: a rival
 turned away for a limit hides a finding (5.2 rule 7). The limits are
@@ -390,7 +434,12 @@ by default for that reason.
 ## Clock
 
 Unix seconds from the system clock, read once per request and used for
-every expiry decision in it. Tests inject a clock.
+every expiry decision in it. A write request reads it after it holds its
+group's turn, so the decision whether a founding proposal may be
+deleted uses a reading taken under the lock. Nothing assumes the clock
+is monotonic or the same across processes. Tests inject a clock, which
+is how the deadline, backward-clock, and race tests are made
+deterministic.
 
 ## Dependency
 
@@ -449,7 +498,7 @@ delta.
 | # | Asked | Where it is answered |
 |---|---|---|
 | 1 | Unreadable is decided at 5.5 step 4, not before steps 1 to 3 | F1, "Where it is called"; delta "The registrar checks before it stores" and scenarios "Unreadable decided at step 4", "Earlier steps win over unreadable" |
-| 2 | The global founding limit and cleanup across groups need their own synchronization | "One at a time": the pool's turn, lock order, dropping by rule, try-locked cleanup; delta "Each request is all or nothing" and scenarios "Founding pool at its edge", "Dropped founding proposal" |
+| 2 | The global founding limit and cleanup across groups need their own synchronization | "One at a time": the pool's turn, lock order, try-locked cleanup (the drop rule of that round was replaced after the second advise, below); delta "Each request is all or nothing" and scenario "Founding pool at its edge" |
 | 3 | Key elements are faults of the entry, deferred past the earlier gates | "Key elements"; delta "Registrar wire conventions" and scenario "Bad key element waits for the check" |
 | 4 | Candidate membership at 5.7 step 6, before the merged-entry check | "The candidate probe"; delta "Signature addition" and scenario "Candidate before size" |
 
@@ -457,6 +506,26 @@ The non-blocking notes: the migration is 0011, since version 10 is the
 inline migration of `MIGRATOR`, and tests use that migrator; writers read
 in `READ COMMITTED` after their lock; the off mount covers the base and
 every path under it; the last task names one flag.
+
+## After the second advise
+
+`reviews/2026-12-02-advise-2.md` (astra-arch-review, send-back at
+`57966cd`) asked for one change: a drop-time contract that is coherent
+and does not resurrect. The orchestrator decided it, DECISION 8 on bead
+identikey-core-rd3 (`steer.md`): the drop is a deletion, option (B), not
+(A).
+
+| Asked | Where it is answered |
+|---|---|
+| One drop-time contract: a delayed request across the deadline gives one answer with cleanup present or absent | "One at a time", "Dropping is deletion": answers come from the rows that exist; only a write under the group's turn, reading the clock after the lock, deletes; delta "Each request is all or nothing" |
+| A backward clock must not resurrect a row or let the pool pass 1,024 | "The count, and why the cap holds" and "What the clock can and cannot do"; delta scenario "Clock that goes backwards" |
+| The race of a deletion with a merge and with a settled founding delivery, by serialized order | "A settled founding delivery and a deletion"; delta scenarios "Deletion and a signature merge race", "Deletion and a settled founding delivery race" |
+| A founding proposal submitted again after its drop | Fresh row, fresh `stored_at`, no old signatures; delta scenario "Submitted again after deletion" |
+| Non-blocking: the pool's lock as its own class | `pg_advisory_xact_lock(POOL, 0)`, a class of its own |
+| Non-blocking: "identical reasons" overstated the key-fault composition | "Key elements" now says it preserves step precedence |
+
+The cost is in the delta and above: a stale founding proposal can stay
+held and counted until something deletes it.
 
 ## What the witness inherits
 
