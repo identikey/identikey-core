@@ -3,15 +3,15 @@
 > **ACCEPTED** as an architecture contract, 2026-12-03, Astra round 4.
 > Not folded. No runtime in this node. D1 is same-computer only.
 
-Bead `identikey-core-quf.2`. Architecture rigor, human-gate. Initial
-architecture draft by Fable 5.2 (`claude-fable-5-2`), 2026-12-03. This is
-a draft for independent review, not a review verdict and not an accepted
-contract.
+Bead `identikey-core-quf.2`. Architecture rigor. Initial architecture
+by Fable 5.2 (`claude-fable-5-2`), 2026-12-03. Astra round 4 accepts
+this architecture contract. It is not folded and it contains no
+runtime.
 
 **D1 is resolved as same-computer only** (`docs/shapes/sign-in.md`
 section 4, J5; root DECISION 3). There is no pairing-code remote
-journey. O1 through O6 stay as in `steer.md`. A fresh independent
-read is required because the prior reviews covered the remote draft.
+journey. O1 through O6 stay as in `steer.md`. Rounds 1 and 2 covered
+the earlier remote draft. Round 4 is the acceptance of this scope.
 
 **Preparation (2026-12-03).** Inputs: core `f3b67f8`, protocol `94f7209`
 (the `identikey-auth` challenge, verify, nonce and signer sources are
