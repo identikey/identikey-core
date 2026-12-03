@@ -1,9 +1,9 @@
 # Tasks
 
-- [ ] Fresh advise after preparation
-- [ ] Spike `native-wallet-history-commit`: crash between wallet and history, and two concurrent creators
-- [ ] History writes, explicit unlock, device enrollment, export/restore, replacement proof
-- [ ] `cargo test` for the touched src-tauri crate, and a check of the touched TS/Svelte only
+- [x] Fresh advise after preparation (`reviews/2026-12-03-r2-advise.md`, contract `0edbf97`)
+- [x] Spike `native-wallet-history-commit`: crash between wallet and history, and two concurrent creators
+- [x] History writes, explicit unlock, device enrollment, export/restore, replacement proof
+- [x] `cargo test` for the touched src-tauri crate, and a check of the touched TS/Svelte only
 
 ## Handoffs
 
