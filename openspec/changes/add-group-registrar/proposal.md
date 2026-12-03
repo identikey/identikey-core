@@ -1,6 +1,11 @@
 # add-group-registrar
 
-> **PENDING**
+> **ACTIVE BUILD**
+
+Activated 2026-12-02 under the campaign grant on bead identikey-core-rd3
+(GRANT 2026-12-02, "run this whole intention"), after preparation and
+after the orchestrator decided F1 (DECISION 6). The orchestrator told
+this lane to activate. `act` still waits for the reader's accept.
 
 **Rigor:** architecture
 
@@ -62,7 +67,9 @@ and never lets its chain go backwards.
   and merge the registrar's router.
 - The workspace takes `identikey-group` from identikey-protocol by git,
   on branch `main` like `identikey-auth` and `identikey-log`. The lock
-  moves all three from `e4fe668` to `a221f36`.
+  moves all three from `e4fe668` to protocol `84d0f51` or later, which is
+  `a221f36` plus `identikey_group::why_unreadable`, the public §15
+  classification this change needs (`design.md`, F1).
 - Operator limits of profile section 9 and rule 7 of 5.2, stated in the
   capability: what is limited, the default, and that no rival is turned
   away for a limit.
@@ -74,7 +81,7 @@ and never lets its chain go backwards.
   governed-actor contract here, and ADR-006 already says Postgres via
   sqlx. `design.md` says why no ADR is owed.
 - Dependencies: `identikey-group` added. `identikey-auth` has no change
-  between `e4fe668` and `a221f36`. `identikey-log` has one: an actor
+  between `e4fe668` and `84d0f51`. `identikey-log` has one: an actor
   that is not a curve point is now an `InvalidKey` error where it was a
   panic (protocol `4ded8b7`).
 - Schema: one migration, two tables, no change to an existing table.

@@ -156,8 +156,21 @@ to agree with a cached one across versions anyway. Each write replays
 the served chain from the founding entry with `identikey_group::replay`,
 which gives the state and entry hash at every sequence. That costs one
 pass of signature checks over the chain per write. It is the simplest
-thing that is right, and a group log is short. A cache keyed by tip hash
-can come later without changing behaviour. A chain that does not replay
+thing that is right, and a group log is short.
+
+What to cache when a chain grows long: the replay itself, in process, per
+group, keyed by the entry hash of the tip it was made at. It holds the
+state and entry hash at every sequence, because a rival can name any
+entry of the chain as its parent. A write first takes the group's lock,
+then reads the tip; if the cached replay is at that tip it is used, and
+if the chain has grown by entries the cache lacks, those entries alone
+are checked onto it with `check_entry` (the chain only grows, so a cached
+prefix is never wrong). A miss replays from the founding entry, as now.
+The cache is bounded by a number of groups (least recently used goes),
+and it is dropped whole when the verifier version changes, since it is
+the verifier's answer that is cached. Nothing about it is stored in
+Postgres: the verifier has no `State` decoder, and a stored state would
+be a second source of truth. A chain that does not replay
 (a later verifier stricter than the one that stored it) makes writes for
 that group answer `unavailable` and logs the group; reads still serve
 it, since every client verifies for itself.
@@ -167,6 +180,7 @@ it, since every client verifies for itself.
 | Step | Call |
 |---|---|
 | Decode a signed entry (§14 step 1) | `Entry::decode` |
+| Unreadable first (5.5 step 4) | `why_unreadable(&entry)` (F1) |
 | Founding XID (5.5 and 5.8 step 1) | `entry::xid(&entry.entry_bytes)` against the path |
 | Check a founding entry | `check_founding(xid, op, keys)` |
 | Check an entry after it | `check_entry(xid, &state, &parent_hash, op, keys)` |
@@ -226,13 +240,26 @@ Options.
   `unreadable`. Both are 422, both store nothing, and neither can be
   repaired by retrying. It is still a departure from 5.5 step 4.
 
-Recommended: (a). This is a decision for the campaign's orchestrator,
-since it needs a commit in identikey-protocol, outside this change's
-repository. The delta is written for (a). Under (c) the delta's
-requirement "The registrar checks before it stores" would need its
-sentence on unreadable-first narrowed, and the scenario "Unreadable
-decided first" would use an unknown kind, which (c) still decides
-exactly.
+**Decided: (a)** by the campaign's orchestrator, 2026-12-02 (DECISION 6
+on bead identikey-core-rd3; `steer.md`). identikey-protocol `84d0f51`
+adds `identikey_group::why_unreadable(entry: &Entry) -> Option<Unreadable>`
+(module `check`, re-exported at the crate root). It makes the kind test
+and, for a `group.policy` or founding body, exactly the three lookups of
+§15, and nothing else. `None` means only "not unreadable": a malformed
+body is `None` and is left to the full check. The protocol's tests show
+it agrees with every unreadable slot of the group standard's vectors and
+says unreadable for an unreadable entry that the full check rejects for
+§15 check 3. The registrar calls it right after decode, before the parent
+and before the check:
+
+- after the founding entry: `Some(_)` is `unreadable` on the proposal
+  route (5.5 step 4). On the delivery route it is not an answer by
+  itself: the entry goes to `check_entry`, which returns
+  `Checked::Unreadable` or the §15 check that fails (5.8 step 4).
+- the founding entry: `Some(_)` is `unreadable` on the proposal route.
+  On the delivery route, `check_founding` reports `mechanism-unknown`
+  and the answer is `entry-rejected` with it, since a founding entry is
+  never a checked unreadable entry.
 
 On the settled-delivery route the question does not arise: an
 unreadable entry that fails a §15 check there is `entry-rejected` with
@@ -265,8 +292,10 @@ every expiry decision in it. Tests inject a clock.
 
 `identikey-group = { git = "https://github.com/identikey/identikey-protocol.git", branch = "main", version = "0.1.0" }`
 in `[workspace.dependencies]`, beside `identikey-auth` and
-`identikey-log`. `cargo update -p identikey-group` moves the one git
-source for all three to the same revision.
+`identikey-log`. Adding it moves the one git source for all three to the
+same revision: protocol `84d0f51` or later, the first commit with
+`why_unreadable` (F1). Between `a221f36` and `84d0f51` nothing changed in
+`identikey-auth` or `identikey-log`.
 
 - `identikey-auth`: no change between `e4fe668` and `a221f36`.
 - `identikey-log`: one change, protocol `4ded8b7`: `sign::actor_key`
