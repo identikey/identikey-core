@@ -1,6 +1,6 @@
 # Tasks
 
-- [ ] Advise on this change by `astra-arch-review` before `act` (rigor architecture, blast custody).
+- [x] Advise on this change by `astra-arch-review` before `act` (rigor architecture, blast custody). Accepted at `ddc85e6` on the second read (`reviews/2026-12-02-advise-2.md`), no required changes.
 - [x] Required changes 1 to 3 of the first advise (`reviews/2026-12-02-advise.md`, send-back at `2626253`), and its notes. Done 2026-12-02 in `design.md` (B9, "What has and has not been checked", F5, F9, Retrieve, "Rows that never finish") and the delta.
 - [x] Spike: the WebAuthn challenge can be the consent digest. `identikey_keys::authentication_state_with_challenge` and the test `group_approval_assertion_signs_the_derived_challenge` in `crates/identikey-server/src/ceremonies.rs`, passing 2026-12-02.
 - [ ] Dependency `identikey-group-client` at the protocol lock (and `identikey-group` for `identikey-keys`); `cargo deny check` still passes, or what it reports is recorded.
