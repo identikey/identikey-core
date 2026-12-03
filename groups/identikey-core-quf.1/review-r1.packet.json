@@ -1,0 +1,75 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-quf-1-review-r1",
+  "node_id": "identikey-core-quf.1",
+  "change_id": "add-native-identity-authority",
+  "capability": "native-identity-history",
+  "role": "reader",
+  "requester": {
+    "id": "agt-quf-orchestrator",
+    "kind": "group",
+    "harness": "codex",
+    "interface": "gpt-6-astra",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-quf-orchestrator"
+    }
+  },
+  "assignee": {
+    "id": "agt-fable-arch-review",
+    "kind": "model",
+    "harness": "claude",
+    "interface": "claude-fable-5-2",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-fable-arch-review"
+    }
+  },
+  "goal": "Fresh independent architecture advise for add-native-identity-authority. Follow blind order: read proposal Why, living pq-state-chain and xid-resolution specs and cited protocol source first; write a 10-line independent take before opening design.md/tasks.md. Then compare the reconciled contract, steer decisions and vectors. Check especially that future-version handoff cannot evade pre-rotation, document validation binds XID and bytes, and pin admission is atomic. Write accept/send-back with READER fable-arch-review and SPAWN delegate-task-r1 in reviews/2026-12-03-r1-advise.md. Only accept may check Fresh advise after preparation. This is architecture artifact review; downstream runtime/standard publication and shared ADR edits are handoffs, not required implementations for quf.1.",
+  "anchors": [
+    {
+      "symbol": "docs/native-self-custody.md",
+      "invariant": "One owner-controlled authority history; remote browser approval included; pre-rotation support required; no unreviewed cryptographic guarantees."
+    },
+    {
+      "symbol": "identikey-core-quf root notes",
+      "invariant": "Bounded campaign grant; respect sibling lanes and unrelated edits."
+    }
+  ],
+  "acceptance": {
+    "kind": "journey",
+    "journey": "Reviewed contract and byte vectors determine XID and accepted authority identically; an operational signature cannot alter control; retired-key, both-arrival-order, first-contact and migration outcomes are stated. No production identity created to choose the format."
+  },
+  "out_of_scope": [
+    {
+      "item": "runtime implementation and shared ADR/living-spec edits",
+      "tracked_as": "Downstream quf nodes and orchestrator fold/docs pass"
+    },
+    {
+      "item": "push, production deployment, hosted identity migration",
+      "tracked_as": "Not authorized by this campaign"
+    }
+  ],
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "openspec/changes/add-native-identity-authority/reviews",
+      "openspec/changes/add-native-identity-authority/tasks.md"
+    ],
+    "do_not": [
+      "push",
+      "fold",
+      "edit design or implementation",
+      "close beads"
+    ]
+  },
+  "load_class": "intention-critical",
+  "rigor": "architecture",
+  "density": "standard",
+  "surface": "packet-only",
+  "inherited": [
+    "Remote browsers included by user 2026-12-03.",
+    "Pre-rotation support gate retained by user 2026-12-03.",
+    "Current HEAD; exact-path commits only; preserve pre-existing uncommitted documentation."
+  ]
+}
