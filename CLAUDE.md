@@ -88,6 +88,28 @@ deploys keep the profile. The local tap is
 not a GitHub remote. `brew tap-new` turns on Homebrew developer mode;
 `brew developer off` if you do not want that left on.
 
+Group registrar (`add-group-registrar`, registrar role of protocol
+`docs/standards/identikey-group-service-v1.md`): crate
+`crates/identikey-groups` (`wire`, `registrar`), tables
+`group_registrar_entries` and `group_registrar_proposals` (migration
+`0011`). Mounted at `/group-registrar` only when
+`IDENTIKEY_GROUP_REGISTRAR` is exactly `1`; any other value fails boot,
+and unset makes the base path and everything under it 404. It is not set
+on the production guest. No request ever drops a founding proposal: the
+operator runs `identikey-server group-registrar prune-founding` (needs
+`DATABASE_URL`, not an HTTP route), which deletes unsettled founding
+proposals first stored at least 30 days ago and prints each XID with
+`deleted`, `busy`, `settled`, `gone`, or `too-new`. Tests need real
+Postgres like the schema tests:
+
+    DATABASE_URL=postgres://$USER@localhost:5432/identikey-core-sqlx PGUSER=$USER \
+      cargo test -p identikey-groups
+
+`tests/registrar.rs` has one test per registrar case of profile section
+11, under its name; `tests/limits.rs` has the flag, limits, founding
+pool, and prune scenarios. `dcbor::CBOR` is not `Send`, so a handler
+must not hold one across an `.await`.
+
 Production OP origin (ADR-004): `https://auth.identikey.me`
 (issuer, WebAuthn RP ID, `WEBAUTHN_EXPECTED_ORIGIN`). Discovery:
 `https://auth.identikey.me/.well-known/openid-configuration`.
