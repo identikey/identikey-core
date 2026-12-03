@@ -10,12 +10,11 @@ This node is architecture only. It owes a reviewed contract, not code.
       mark from the requirement heading.
 - [x] Orchestrator ruled on O1 to O6 (`steer.md`, root DECISION 2).
       Applied in `decision.md`. D1 is not part of that ruling.
-- [ ] Independent architecture review by a reader from another vendor
-      than the Fable draft's author, written under `reviews/`. Round 1
-      (`reviews/2026-12-03-astra-advise.md`) is send-back. R1–R5 are
-      applied in the design and spec and need a fresh read. D1 stays
-      unresolved. Acceptance is not available until D1 is answered
-      and a later review accepts.
+- [x] Independent architecture review by Astra, rounds 1 and 2
+      (`reviews/2026-12-03-astra-advise.md`,
+      `reviews/2026-12-03-astra-advise-r2.md`). R1–R5 are fixed.
+      Round 2 is still send-back because D1 is unanswered. Acceptance
+      waits on that human answer and a fresh read after it is applied.
 - [x] Section 4 reconciled to the quf.1 draft's control and
       operational split (separate operational entries; control,
       including `control.pq`, does not sign a login). quf.1 is still
