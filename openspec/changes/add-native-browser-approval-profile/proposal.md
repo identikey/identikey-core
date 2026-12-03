@@ -19,12 +19,12 @@ unchanged since the `25d17a0` that core's lockfile pins), desktop
 `42d8fd7`. Read: `docs/native-self-custody.md` (browser boundary,
 lines 264-319), root bead grant and steer notes, living specs
 `oidc-provider`, `pq-state-chain`, `xid-resolution`. The sibling
-contract `add-native-identity-authority` (quf.1) is a draft, so this
-profile names an authority interface against that draft and
-does not pin its bytes. Outcome: **new contract, decision-ready**.
+contract `add-native-identity-authority` (quf.1) is accepted at
+`c7ea352`. This profile uses that interface and does not redefine
+it. Outcome: **same-computer contract, awaiting a fresh read**.
 Authority: root bead GRANT 2026-12-03 covers preparing this contract.
-It does not cover weakening a relay guarantee, so the banner stays
-PENDING until D1 is answered and an independent reader accepts.
+D1 is resolved as option D. The banner stays PENDING until the
+fresh read of that scope accepts.
 
 ## Why
 
@@ -35,8 +35,8 @@ their own browser and send the victim its genuine link and number. If
 the app can be pointed at that request, a careful, correctly bound
 signature logs the attacker in. This change defines what the person
 approves, how a request reaches the app, and which browser may collect
-the result, for a browser on the same computer and for a browser on
-another device. It says plainly what each journey does not defend.
+the result, for a browser on the same computer. A browser on another
+device is not this profile.
 
 ## What
 
@@ -110,7 +110,7 @@ and the identikey-desktop app window.
   and offer to start again. Nothing is half signed in.
 - **Off.** The routes are mounted only when a flag is exactly `1`
   (unset is 404). There is no remote opt-in. A non-local mode is
-  turns it on in the app.
+  rejected.
 
 ## Out of scope
 

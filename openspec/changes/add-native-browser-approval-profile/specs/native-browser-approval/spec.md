@@ -1,8 +1,8 @@
 # native-browser-approval
 
-Draft delta, 2026-12-03, Fable 5.2 (`claude-fable-5-2`). The change is
-PENDING. The requirement marked **PENDING D1** is written for option A
-of `decision.md` and is not agreed.
+Draft delta, 2026-12-03. D1 is resolved as same-computer only. No
+requirement in this file is pending that decision. Acceptance waits
+on a fresh independent read of this scope.
 
 ## ADDED Requirements
 

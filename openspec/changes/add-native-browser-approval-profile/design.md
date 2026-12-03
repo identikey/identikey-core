@@ -339,7 +339,7 @@ secrets while the ticket is live (A5); obtain the operational key (A6).
 
 ### 7.3 Guarantees claimed
 
-**G1, both journeys (the acceptance case).** A request the attacker
+**G1, this profile (the acceptance case).** A request the attacker
 created in their own browser cannot reach the victim's approval
 screen by the attacker sending the victim that request's link, id,
 number, or QR, in any combination. Mechanism: the intake rule. The
@@ -353,7 +353,7 @@ browser in the victim's own OS session. Mechanism: the attach secret
 is 256 bits, leaves the app only through the OS open call, is claimed
 on page load, and is single use.
 
-**G3, both journeys.** An approval cannot be moved to another request,
+**G3, this profile.** An approval cannot be moved to another request,
 client, redirect, PKCE challenge, nonce, purpose, issuer, or browser
 binding, and cannot be presented as a Challenge Response or the
 reverse. Mechanism: the transcript and SIG-1.
@@ -390,12 +390,14 @@ the single attachment, and the identity shown on the attach page
 reduce it. They do not remove it. The attacker also learns that
 request's client id.
 
-**N3.** If A5 fails for a local ticket (the attach secret is read
-before the victim's browser claims it), G2 fails the same way as N1.
+**N3.** If the local attach secret is read before the victim's
+browser claims it, the attacker can claim it, attach their own
+request, and complete as the victim if the victim approves before a
+second claim cancels the ticket. That is RELAY-8. It is a failure of
+G2, not a remote journey.
 
-**N4.** Any identity with remote turned on is exposed to N1 even if
-its owner only ever uses the same-computer journey. That is why remote
-is off per identity until turned on.
+**N4. Not in this profile.** There is no per-identity remote switch.
+A non-local mode is rejected (RELAY-4).
 
 ### 7.5 Adversarial oracle
 
@@ -414,7 +416,7 @@ re-read whenever the profile changes.
 | RELAY-5 | Look for a remote opt-in or a pairing-code screen. | The app and the OP have neither. |
 | RELAY-6 | Historical relay of a pairing code and a check value. | Not a behavior of this profile. The request is the RELAY-4 rejection. |
 | RELAY-7 LIMIT | Attacker page opens the attacker's own attach URL in the victim's browser. The victim clicks attach. The attacker approves as their own identity. | The victim's browser is signed in as the attacker's identity. No session for the victim's XID exists anywhere. Recorded as N2. |
-| RELAY-8 LIMIT | The harness leaks a local attach secret before the victim's browser claims it. | As RELAY-6. Recorded as N3. |
+| RELAY-8 LIMIT | The harness leaks a local attach secret before the victim's browser claims it. The attacker's browser claims and attaches its own request. The victim approves. No second claim intervenes. | The attacker's browser is signed in as the victim. Recorded as N3. RELAY-3 is the separate case where a second claim cancels the ticket. |
 | RELAY-9 | Attacker mints a ticket declaring the victim's XID, gets a request attached, and signs with their own key. | `key-not-authorized`. No session. |
 | BIND-1 | Submit the approval of request 1 against request 2. | Refused. Both rows unchanged. |
 | BIND-2 | Change any one of client, redirect, PKCE challenge, nonce, scope, state between creation and completion. | The code is minted only from the stored request. A transcript that differs in any field is refused. |
@@ -662,8 +664,8 @@ them before its act.
   second signed purpose. It would stop RELAY-9 one step earlier and
   let the attach page show a proven identity. It does not change G1,
   G2 or N1. Not chosen. `decision.md`, O3.
-- **A5. Number matching as the remote defence.** Rejected as a
-  defence. Kept only as the typed check value, for what it does do.
+- **A5. Number matching as the remote defence.** Rejected. This
+  profile has no check value to type. Historical only.
 - **A6. Same-network or same-address checks for remote.** A heuristic.
   It fails honest users on a phone network or a VPN and passes an
   attacker on the same network. Not a guarantee, so not in the draft.

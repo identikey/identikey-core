@@ -2,8 +2,8 @@
 
 Author: Fable 5.2 (`claude-fable-5-2`), 2026-12-03. Proposed text only.
 This node does not edit `docs/ARCHITECTURE.md`. The orchestrator
-applies it at fold, after D1 is answered and the contract is accepted.
-Text marked `[D1]` depends on that answer and is written for option A.
+applies it at fold, after this same-computer contract is accepted.
+D1 is resolved as option D. No paragraph below depends on option A.
 
 ## New: ADR-016
 

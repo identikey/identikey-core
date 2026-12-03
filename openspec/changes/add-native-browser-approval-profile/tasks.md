@@ -13,8 +13,9 @@ This node is architecture only. It owes a reviewed contract, not code.
 - [x] Independent architecture review by Astra, rounds 1 and 2
       (`reviews/2026-12-03-astra-advise.md`,
       `reviews/2026-12-03-astra-advise-r2.md`). R1–R5 are fixed.
-      Round 2 is still send-back because D1 is unanswered. Acceptance
-      waits on that human answer and a fresh read after it is applied.
+      Those rounds do not accept the same-computer cut. Round 3 is a
+      send-back (R3-1 to R3-3). Acceptance waits on a fresh read
+      after those corrections, not on another human answer.
 - [x] Section 4 reconciled to accepted quf.1 (`c7ea352`): one
       operational entry signs; control, including `control.pq`, does
       not. Round-2 authority review is closed with that node.

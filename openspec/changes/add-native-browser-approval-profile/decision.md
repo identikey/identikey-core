@@ -126,8 +126,9 @@ use it), or on by default?
 
 ## Orchestrator decisions (2026-12-03)
 
-Recorded in `steer.md` and root DECISION 2. D1 stays open. These do
-not accept the remote relay risk.
+Recorded in `steer.md` and root DECISION 2. D1 is resolved as option
+D (see the status at the top of this file). These decisions do not
+accept a remote relay risk, because that journey is not in the profile.
 
 - **O1. Decided.** Dedicated `browser-approval` purpose. A generic
   Challenge signature is not an approval. Direct-token URN behavior
