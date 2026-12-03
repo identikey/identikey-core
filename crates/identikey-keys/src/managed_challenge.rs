@@ -739,18 +739,40 @@ fn decode_document(bytes: &[u8]) -> Result<XIDDocument, ManagedChallengeError> {
     XIDDocument::try_from(cbor).map_err(|e| ManagedChallengeError::Document(e.to_string()))
 }
 
+/// A payload of exactly 32 bytes has the shape of a group entry's
+/// `sign_digest`. The responder never signs one.
+fn refuse_digest_sized(payload: &[u8]) -> Result<(), ManagedChallengeError> {
+    if payload.len() == 32 {
+        return Err(ManagedChallengeError::InvalidProof);
+    }
+    Ok(())
+}
+
+/// The responder's one use of the classical signer for the session bind.
+fn sign_bind_payload(
+    signer: &impl Signer,
+    payload: &[u8],
+) -> Result<identikey_auth::ClassicalSignature, ManagedChallengeError> {
+    refuse_digest_sized(payload)?;
+    signer
+        .sign_classical(payload)
+        .map_err(|error| ManagedChallengeError::Protocol(error.to_string()))
+}
+
 // No partial result escapes this function if the second signature fails.
 fn sign_managed_result(
     signer: &impl Signer,
     challenge: &Challenge,
     bind: &ManagedSessionBind,
 ) -> Result<(Vec<u8>, Vec<u8>), ManagedChallengeError> {
+    // The managed key also signs a group entry's 32-byte `sign_digest`
+    // (`group_approval`). Neither payload signed here is ever that long,
+    // and this path refuses one that is.
+    refuse_digest_sized(&signing_payload(&challenge.to_bytes()))?;
     let response = signer
         .respond(challenge)
         .map_err(|error| ManagedChallengeError::Protocol(error.to_string()))?;
-    let signature = signer
-        .sign_classical(&bind_signing_bytes(&challenge.to_bytes(), bind))
-        .map_err(|error| ManagedChallengeError::Protocol(error.to_string()))?;
+    let signature = sign_bind_payload(signer, &bind_signing_bytes(&challenge.to_bytes(), bind))?;
     if signature.alg != ClassicalAlg::Ed25519 || signature.bytes.len() != 64 {
         return Err(ManagedChallengeError::InvalidProof);
     }
@@ -1418,6 +1440,44 @@ mod tests {
 
     fn xid() -> Xid {
         Xid::from_bytes(std::array::from_fn(|i| u8::try_from(i).unwrap()))
+    }
+
+    // The managed key also signs a group entry's 32-byte `sign_digest`.
+    // These three tests pin that the responder's payloads never have that
+    // shape (managed-custody, "One managed key, three payloads").
+    #[test]
+    fn bind_bytes_are_never_a_digest() {
+        // The smallest bind `validate` admits: one component of one byte in
+        // each tuple, and the fixed-width key and channel.
+        let smallest = ManagedSessionBind {
+            session_public_key: ClassicalPublicKey {
+                alg: ClassicalAlg::Ed25519,
+                bytes: vec![0; 32],
+            },
+            operation: vec!["a".into()],
+            resource: vec!["a".into()],
+            channel: vec![0; 32],
+        };
+        smallest.validate().unwrap();
+        assert!(bind_signing_bytes(&[], &smallest).len() > 32);
+    }
+
+    #[test]
+    fn challenge_payload_is_never_a_digest() {
+        // Admission requires a nonce of at least 16 bytes, so an admitted
+        // Challenge is longer than 16 bytes. The payload wraps it.
+        assert!(signing_payload(&[0; 16]).len() > 32);
+        assert!(signing_payload(&[]).len() < 32);
+        assert!(ChallengeAdmission::parse(&[0; 2], 0).is_err());
+        assert!(ChallengeAdmission::parse(&[0; 1], 0).is_err());
+    }
+
+    #[test]
+    fn responder_refuses_a_32_byte_payload() {
+        let signer = SoftwareSigner::from_ed25519_seed([7; 32]);
+        assert!(sign_bind_payload(&signer, &[0x55; 32]).is_err());
+        assert!(refuse_digest_sized(&[0x55; 32]).is_err());
+        assert!(sign_bind_payload(&signer, &[0x55; 33]).is_ok());
     }
 
     #[test]

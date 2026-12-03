@@ -42,5 +42,7 @@ base64 = "0.22"
 zeroize = "1"
 
 [dev-dependencies]
+identikey-group.workspace = true
+identikey-group-client.workspace = true
 bc-xid.workspace = true
 webauthn-authenticator-rs = { version = "0.5", features = ["softpasskey"] }

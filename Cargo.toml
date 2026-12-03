@@ -77,6 +77,11 @@ identikey-log = { git = "https://github.com/identikey/identikey-protocol.git", b
 # The group verifier (identikey-group-v1). The registrar calls it and
 # re-implements none of its checks (openspec group-registrar).
 identikey-group = { git = "https://github.com/identikey/identikey-protocol.git", branch = "main", version = "0.1.0" }
+# The group client's model (read a body, compute the next state, describe
+# the changes) for the managed group approval ceremony. The crate has no
+# feature that leaves out its HTTP client; the OP makes no request with
+# it. Debt against ikp-e4t.
+identikey-group-client = { git = "https://github.com/identikey/identikey-protocol.git", branch = "main", version = "0.1.0" }
 identikey-groups = { path = "crates/identikey-groups", version = "0.1.0" }
 
 [workspace.lints.rust]

@@ -174,6 +174,69 @@ profile section 11, under its name, plus the scenarios of the
 points for the restart tests; a new `Witness` over the same database and
 key is a restart.
 
+Managed group approval (`add-managed-group-approval`, ADR-015; capability
+`managed-custody`): module `crates/identikey-keys/src/group_approval.rs`
+(every check, the transcript, the store), server glue
+`crates/identikey-server/src/group_approval.rs`, page in `pages.rs` with
+`pages-group-approval.js`, table `group_approval_attempts` (migration
+`0013`). Mounted at `/group-approval` only when
+`IDENTIKEY_GROUP_APPROVAL` is exactly `1`; any other value fails boot,
+and unset makes the base path and everything under it 404. It is not set
+on the production guest. The key that signs is the account's managed
+operational key (the Ed25519 seed in `managed_key_blob`), and it signs
+only the `sign_digest` of a group entry the OP decoded itself. The same
+key signs the identikey-auth Challenge and the Mjolnir bind; the three
+are kept apart only by shape (a group digest is exactly 32 bytes, the
+other two never are, and the responder refuses 32 bytes). Do not add a
+fourth use of that key, and do not add a route that takes a digest or
+bytes to sign. The member's XID on the group's roster must be the
+account's XID.
+
+Routes: `POST /group-approval/begin` (JSON: `xid`, `group` base58btc;
+one of `proposal` (profile `Proposal` CBOR) or `entry` (bare entry bytes,
+for an entry nobody has signed); `bundle` (the group's `LogBundle`,
+absent for a founding entry); `verifier_commitment` (SHA-256 of a
+verifier the caller keeps); `proof` `a3` or `dev`; bytes are unpadded
+base64url), `GET /group-approval/{request_id}` (the hosted page),
+`POST /group-approval/finish/a3`, `POST /group-approval/retrieve`
+(`request_id`, `verifier`), and `GET /group-approval/key/{xid}` (the
+account's approval key, to put on a roster). The passkey assertion's
+WebAuthn challenge is the SHA-256 of a transcript naming the account,
+the attempt, the group, the entry, the key, and a server nonce; it is
+written into the webauthn-rs state at `/ast/challenge`
+(`authentication_state_with_challenge`), and the test
+`group_approval_assertion_signs_the_derived_challenge` fails if a
+webauthn-rs upgrade moves that field. The account cookie is never read.
+The OP sends the signature nowhere: the caller retrieves the profile
+`Signature` and merged `Proposal` and posts them to a registrar.
+
+A script drives it locally with the stand-in, which exists only when
+`IDENTIKEY_DEV_LOGIN` is also exactly `1` (`identikey-local` sets it):
+begin with `"proof":"dev"`, then
+`POST /group-approval/finish/dev` with `request_id` and the
+`consent_digest` begin returned, then retrieve. A `dev` attempt is
+marked in the row, on the page, and in `custody_events`
+(`group_approval_dev`), and writes no `consent_log` row. Without the dev
+flag the route is 404 and a `dev` row cannot be finished.
+
+Storage: begin is unauthenticated and has no rate limit. Only the number
+of unfinished, unexpired attempts for one account (8) and the size of one
+bundle (262,144 bytes) are bounded; a row can be about 340 KB, and
+expired rows keep their bundle until the operator runs
+`identikey-server group-approval prune` (needs `DATABASE_URL`, not a
+route; deletes attempts a day or more past their expiry). Production
+needs a rate limit or a quota before the flag is set there. `ikey group`
+at protocol `25d17a0` cannot write an entry whose proposer's key is not
+in the wallet, so a managed proposer's entry has to be built by other
+means. Tests need real Postgres:
+
+    DATABASE_URL=postgres://$USER@localhost:5432/identikey-core-sqlx PGUSER=$USER \
+      cargo test -p identikey-server group_approval
+    cargo test -p identikey-keys --lib -- group_approval never_a_digest refuses_a_32
+
+`crates/identikey-server/src/group_approval_tests.rs` has one test per
+scenario of the delta, under its name.
+
 Production OP origin (ADR-004): `https://auth.identikey.me`
 (issuer, WebAuthn RP ID, `WEBAUTHN_EXPECTED_ORIGIN`). Discovery:
 `https://auth.identikey.me/.well-known/openid-configuration`.

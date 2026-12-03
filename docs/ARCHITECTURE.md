@@ -1397,6 +1397,97 @@ fork the group cannot repair without its exit key.
 - Whether the witness is turned on for `auth.identikey.me`, and with which key, is not
   decided here. No production witness key exists.
 
+## ADR-015: The OP signs group entries with the managed key, after consent that names the entry ✅ Decided 2026-12-02
+
+**Status.** Records the architecture of `openspec/changes/add-managed-group-approval`
+(capability `managed-custody`), accepted by the independent architecture review in
+`openspec/changes/add-managed-group-approval/reviews/2026-12-02-advise-2.md`. The profile
+(`identikey-protocol` `docs/standards/identikey-group-service-v1.md` section 10) leaves this
+ceremony to the operator and says only that its output is an ordinary signature.
+
+**Context.** A group's entry takes effect when enough owners' keys have signed it. An owner
+with a hosted account has an approval key this server holds, sealed in `managed_key_blob`.
+A signature on a group entry is not a login: it can add a member, change who approves, hand
+out a grant, or move the group to another witness, and a settled entry cannot be taken back.
+So the consent must be for one entry and no other, the person must be shown that entry
+first, and the proof must be one the server cannot make from a session it already has.
+
+**Decision.**
+
+1. **The account's existing managed operational key signs.** No second key is made for a
+   seat. The ceremony signs only the 32-byte `sign_digest` it computed from an entry it
+   decoded with the verifier's decoder, of a kind v1 implements. No route takes a digest or
+   bytes to sign, and one function in `identikey_keys::group_approval` calls the signer.
+2. **The passkey assertion's challenge is a digest that names the entry.** The WebAuthn
+   challenge is the SHA-256 of a fixed-width transcript: the account, the attempt, the group,
+   the entry hash, the `sign_digest`, the key, a server nonce made at begin, `iat`, `exp`,
+   the proof kind, and the caller's commitment. webauthn-rs has no way to choose a
+   challenge, so the digest is written into the serialized authentication state, and a test
+   fails if that field moves. Finish recomputes the digest from the row and requires the
+   stored digest, the state's challenge, and the challenge in the signed client data to
+   equal it. The account cookie is not read by any route.
+3. **The person is shown the entry by the server.** The page is rendered from the stored
+   attempt: the kind, the sequence, the changes in words as the group client's model
+   computes them, the key, and whether it signs as proposer or approver. Begin refuses an
+   entry it cannot read and one whose stated result is not the state it computes.
+4. **The caller supplies the chain, and the server says so.** The server keeps no verifier
+   record between attempts. It verifies the `LogBundle` the caller gives and describes the
+   entry against that. The page says that this is not a claim that the chain is current.
+5. **The signature is released only after the verifier has checked the entry with it.**
+   Finish is one transaction: lock the attempt, the custody row, and the credential row in
+   the order `revoke_device` uses; check the proof; open the blob; sign; run the verifier's
+   check on the entry with the signature added; write the audit; end the row; commit; and
+   only then answer. A result that is neither approved nor open ends the attempt as failed
+   with no signature stored. The server hands the signature to the caller that began and
+   sends it nowhere.
+6. **The server signs as proposer.** A group whose owners all have hosted accounts must be
+   able to propose. A bare entry's proposer must be a key already on the roster, and the
+   verifier's signature-independent checks run before consent.
+7. **A development stand-in, marked from begin to audit.** With `IDENTIKEY_DEV_LOGIN=1` a
+   second finish route takes the consent digest in place of a passkey. The proof kind is in
+   the transcript, neither finish route can end the other's attempt, and the stand-in writes
+   no `consent_log` row.
+8. **Off unless enabled.** `IDENTIKEY_GROUP_APPROVAL=1` mounts `/group-approval`; any other
+   value fails boot; unset, the path is 404 and the table is not touched.
+
+**What is traded.**
+
+- One key, three payloads, separated by shape. The managed key already signs the
+  identikey-auth Challenge payload and the Mjolnir session bind. A group signature is over
+  exactly 32 bytes; the other two are CBOR arrays that are never 32 bytes, the responder
+  refuses to sign 32 bytes, and tests pin both. There is no domain tag in `sign_digest`:
+  the group standard fixes it. This is a property of the encoders, not of the key, and it
+  does not license a fourth use.
+- The seat's key dies in a climb. C2 to C3 destroys the blob. A group that lists the key
+  must replace it by a roster entry before the climb. Nothing here does that.
+- The server holds the key (profile 10.1). A consent step its own software enforces does
+  not change that. The custody statement goes on listing every managed account key, and a
+  managed approval never makes a group independent of this operator.
+- The server's signature is not a claim that the entry will settle. An open entry can
+  still turn out never to be approvable.
+- Storage. Begin is unauthenticated and has no rate limit. Only the number of live
+  attempts for an account (8) and the size of one bundle (262,144 bytes) are bounded.
+  Expired attempts keep their bundle until the operator runs
+  `identikey-server group-approval prune`. Production needs a rate limit or a quota before
+  the flag is set there.
+- The whole group client crate is a dependency, HTTP client included, for three model
+  functions and `merge`. Debt against `ikp-e4t`.
+
+**Rejected.**
+
+- *A second managed key for each account, for groups only.* It would give real key
+  separation. It needs a new sealed blob and a new key on every XID document, and the
+  campaign decided (DECISION 13) that the existing key with the shape guards is enough.
+- *Signing from the account cookie.* A session is not consent to one irrevocable entry.
+- *The library's random challenge, bound by a row alone.* The assertion would then not
+  name the entry, and the binding would rest on the server's table only.
+- *The server posts the signature to the registrar.* It would make the OP a client of
+  another role and give it a view of where groups live. The caller posts it.
+- *A verifier record kept by the server.* It would let the page say "current", and it
+  would make the OP a party that tracks every group its users belong to.
+- *An A4 proof (a user-held Elect key).* A seat that has its own key should sign with it;
+  that is another change (FACT 19 on the campaign bead).
+
 ## Open questions
 
 1. **Pre-rotation.** ~~Open~~ — decided as **ADR-008** (adopt). Whether `bc-xid` implements it

@@ -76,6 +76,7 @@ pub mod ceremony;
 pub mod consent;
 pub mod encapsulation;
 pub mod forgejo_binding;
+pub mod group_approval;
 pub mod keyspace;
 pub mod managed_challenge;
 pub mod privilege;
@@ -94,6 +95,12 @@ pub use consent::{
 pub use encapsulation::{
     BeginEncapsulation, BeginEncapsulationRequest, EncapsulationError, HeldProof,
     encapsulation_transcript, wrap_data_key,
+};
+pub use group_approval::{
+    BeginGroupApproval, BegunGroupApproval, GROUP_APPROVAL_BUNDLE_CAP, GROUP_APPROVAL_MAX_LIVE,
+    GROUP_APPROVAL_PRUNE_AFTER, GROUP_APPROVAL_TTL, GroupApprovalError, GroupApprovalFinish,
+    GroupApprovalPage, GroupApprovalProof, GroupApprovalRole, GroupApprovalStanding,
+    GroupApprovalStatus, RetrievedGroupApproval, StartAssertion, group_approval_consent_digest,
 };
 pub use keyspace::{ApplyError, CachedRosterEntry, CachedWrap, KeyspaceReplica, ReplicaSnapshot};
 pub use managed_challenge::{

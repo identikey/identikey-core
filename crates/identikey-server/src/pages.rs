@@ -36,6 +36,7 @@ const LOGIN_JS: &str = include_str!("pages-login.js");
 const ACCOUNT_JS: &str = include_str!("pages-account.js");
 const SIGNUP_JS: &str = include_str!("pages-signup.js");
 const DEVICE_JS: &str = include_str!("pages-device.js");
+const GROUP_APPROVAL_JS: &str = include_str!("pages-group-approval.js");
 
 fn shell(title: &str, inner: &str) -> String {
     format!(
@@ -366,6 +367,127 @@ pub fn device_confirm(confirm: Option<&DeviceConfirm>, rejected: bool) -> String
         }
     };
     shell("Sign in — IdentiKey", &format!("{LOCAL_NOTICE}{form}"))
+}
+
+/// What `GET /group-approval/{request_id}` shows. Every value comes from the
+/// stored attempt; text values are escaped here.
+pub struct GroupApprovalView<'a> {
+    pub request_id: &'a str,
+    pub account: &'a str,
+    pub group: &'a str,
+    pub entry: &'a str,
+    pub kind: &'a str,
+    pub seq: u64,
+    pub key: &'a str,
+    pub role: &'a str,
+    pub dev: bool,
+    pub entry_exp: Option<u64>,
+    pub exp: u64,
+    /// `pending`, `expired`, `signed`, or `failed`.
+    pub standing: &'a str,
+    pub reason: Option<&'a str>,
+    pub changes: &'a [String],
+    /// The stored WebAuthn request options, for a pending `a3` attempt.
+    pub options: Option<&'a serde_json::Value>,
+}
+
+/// The sentence the page must carry about the chain the caller supplied.
+pub const GROUP_APPROVAL_CHAIN_NOTICE: &str = "This describes the entry against the group \
+     history that the requester supplied. IdentiKey has not checked that this is the group\u{2019}s \
+     current history.";
+
+/// The page's one executed script. The route allows exactly this text by
+/// its hash in the page's content security policy.
+#[must_use]
+pub fn group_approval_script() -> String {
+    format!("{COMMON_JS}\n{GROUP_APPROVAL_JS}")
+}
+
+/// Hosted consent page of the managed group approval ceremony.
+#[must_use]
+pub fn group_approval(view: &GroupApprovalView<'_>) -> String {
+    let e = html_escape;
+    let facts = format!(
+        "<dl>\
+         <dt>Group</dt><dd><code id=\"group\">{}</code></dd>\
+         <dt>Entry</dt><dd><code id=\"entry\">{}</code></dd>\
+         <dt>Kind</dt><dd id=\"kind\">{}</dd>\
+         <dt>Sequence</dt><dd id=\"seq\">{}</dd>\
+         <dt>Account</dt><dd><code id=\"account\">{}</code></dd>\
+         <dt>Signing key</dt><dd><code id=\"key\">{}</code></dd>\
+         <dt>Signs as</dt><dd id=\"role\">{}</dd>\
+         </dl>",
+        e(view.group),
+        e(view.entry),
+        e(view.kind),
+        view.seq,
+        e(view.account),
+        e(view.key),
+        e(view.role),
+    );
+    let dev = if view.dev {
+        "<p id=\"dev\" class=\"local\">Development attempt. It has no passkey step and is \
+         not a proof of consent.</p>"
+    } else {
+        ""
+    };
+    let body = match view.standing {
+        "pending" => {
+            let changes: String = view
+                .changes
+                .iter()
+                .map(|line| format!("<li>{}</li>", e(line)))
+                .collect();
+            let lapses = view.entry_exp.map_or_else(
+                || "This entry has no expiry.".to_string(),
+                |exp| format!("This entry lapses at Unix time {exp}."),
+            );
+            let action = match view.options {
+                Some(options) if !view.dev => {
+                    let json = json_for_script(
+                        &serde_json::json!({
+                            "request_id": view.request_id,
+                            "options": options,
+                        })
+                        .to_string(),
+                    );
+                    format!(
+                        "{STATUS_PANEL}\
+                         <button type=\"button\" id=\"go\">Approve with passkey</button>\
+                         {TECHNICAL_DETAILS}\
+                         <script type=\"application/json\" id=\"approval\">{json}</script>\
+                         <script>{}</script>",
+                        group_approval_script()
+                    )
+                }
+                _ => String::new(),
+            };
+            format!(
+                "<h2>What this entry does</h2><ul id=\"changes\">{changes}</ul>\
+                 <p id=\"lapses\">{lapses} This request lapses at Unix time {}.</p>\
+                 <p id=\"chain-notice\">{GROUP_APPROVAL_CHAIN_NOTICE}</p>\
+                 <p id=\"custody-notice\">IdentiKey holds this key for your account and signs \
+                 with it only after you approve here. Your approval is for this one entry. \
+                 It does not mean the group will accept the entry. Once the entry is settled, \
+                 the approval cannot be withdrawn.</p>\
+                 {action}",
+                view.exp
+            )
+        }
+        "signed" => "<p id=\"outcome\">This entry was signed with your key. Nothing more is \
+                     needed here.</p>"
+            .to_string(),
+        "failed" => format!(
+            "<p id=\"outcome\">This entry was not signed: with your signature added it is \
+             not valid ({}). No signature was released.</p>",
+            e(view.reason.unwrap_or("refused"))
+        ),
+        _ => "<p id=\"outcome\">This request has lapsed. Nothing was signed.</p>".to_string(),
+    };
+    shell(
+        "Approve a group entry — IdentiKey",
+        &format!("{LOCAL_NOTICE}<h1>Approve a group entry</h1>{dev}{facts}{body}"),
+    )
 }
 
 #[cfg(test)]

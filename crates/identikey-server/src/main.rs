@@ -19,6 +19,7 @@ mod clients;
 mod device_passkeys;
 mod email_link;
 mod encapsulation;
+mod group_approval;
 mod group_witness;
 mod local_register;
 mod managed_challenge;
@@ -1927,6 +1928,10 @@ async fn main() -> Result<(), BoxError> {
     if std::env::args().nth(1).as_deref() == Some("group-registrar") {
         return group_registrar_command(std::env::args().nth(2).as_deref()).await;
     }
+    if std::env::args().nth(1).as_deref() == Some("group-approval") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        return group_approval::command(&args).await;
+    }
     if std::env::args().nth(1).as_deref() == Some("group-witness") {
         let args: Vec<String> = std::env::args().skip(2).collect();
         // The operator reads these: the message, not its debug form.
@@ -1970,6 +1975,9 @@ async fn main() -> Result<(), BoxError> {
             .ok()
             .as_deref(),
     )?;
+    // The same for the managed group approval ceremony.
+    let group_approval_on =
+        group_approval::flag_from_env(std::env::var(group_approval::FLAG).ok().as_deref())?;
 
     let url = database_url(std::env::var("DATABASE_URL").ok())?;
     let store = KeysStore::connect(&url).await?;
@@ -2071,22 +2079,36 @@ async fn main() -> Result<(), BoxError> {
     if group_registrar {
         tracing::info!("group registrar mounted at /group-registrar");
     }
+    // Unset, every path under /group-approval is 404, its table is not
+    // touched, and no managed blob is opened for a group.
+    let approval = group_approval_on.then(|| group_approval::GroupApproval {
+        store: store.clone(),
+        ceremonies: Arc::new(ceremonies::CeremonyHub::from_config(&webauthn)),
+        managed_keys: Arc::clone(&managed_keys),
+        dev_login,
+    });
+    if group_approval_on {
+        tracing::info!("group approval mounted at /group-approval");
+    }
     axum::serve(
         listener,
-        group_witness::with_group_witness(
-            with_group_registrar(
-                router_with_keyring(
-                    store,
-                    provider,
-                    dev_login,
-                    webauthn,
-                    Arc::new(account::AccountSessions::default()),
-                    managed_keys,
-                    local,
+        group_approval::with_group_approval(
+            group_witness::with_group_witness(
+                with_group_registrar(
+                    router_with_keyring(
+                        store,
+                        provider,
+                        dev_login,
+                        webauthn,
+                        Arc::new(account::AccountSessions::default()),
+                        managed_keys,
+                        local,
+                    ),
+                    registrar_pool,
                 ),
-                registrar_pool,
+                witness,
             ),
-            witness,
+            approval,
         ),
     )
     .with_graceful_shutdown(shutdown_signal())

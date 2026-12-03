@@ -359,6 +359,44 @@ impl CeremonyHub {
         Ok((client_public_key(&challenge)?, state))
     }
 
+    /// The account's passkeys, for [`Self::start_group_assert`].
+    pub async fn group_assert_passkeys(
+        &self,
+        store: &KeysStore,
+        xid: Xid,
+    ) -> Result<Vec<Passkey>, CeremonyError> {
+        load_passkeys(store, xid).await
+    }
+
+    /// Start a passkey assertion for the group approval ceremony. Its
+    /// challenge is not the library's: it is the consent digest, which names
+    /// the attempt and the entry. Returns the request options and the
+    /// serialized verifier state, both carrying that digest.
+    pub fn start_group_assert(
+        &self,
+        passkeys: &[Passkey],
+        consent_digest: &[u8; 32],
+    ) -> Result<(serde_json::Value, Vec<u8>), CeremonyError> {
+        use base64::Engine as _;
+        let webauthn = |e: &dyn std::fmt::Display| CeremonyError::Webauthn(e.to_string());
+        let (challenge, state) = self
+            .webauthn
+            .start_passkey_authentication(passkeys)
+            .map_err(|e| webauthn(&e))?;
+        let state = authentication_state_for_assertion(state).map_err(|e| webauthn(&e))?;
+        let state = identikey_keys::authentication_state_with_challenge(state, consent_digest)
+            .map_err(|e| webauthn(&e))?;
+        let mut options = client_public_key(&challenge)?;
+        let Some(slot) = options.get_mut("challenge") else {
+            return Err(CeremonyError::Webauthn("options have no challenge".into()));
+        };
+        *slot = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(consent_digest)
+            .into();
+        let state = serde_json::to_vec(&state).map_err(|e| webauthn(&e))?;
+        Ok((options, state))
+    }
+
     /// Verify an A3 assertion against the exact state loaded from its durable
     /// managed challenge attempt.
     pub async fn finish_managed_assert(
@@ -657,8 +695,12 @@ mod tests {
             .start_passkey_registration(Uuid::new_v4(), "a", "a", None)
             .unwrap();
         let mut options = client_public_key(&ccr).unwrap();
-        options["authenticatorSelection"]["residentKey"] = "discouraged".into();
-        options["authenticatorSelection"]["requireResidentKey"] = false.into();
+        let selection = options
+            .get_mut("authenticatorSelection")
+            .and_then(serde_json::Value::as_object_mut)
+            .unwrap();
+        selection.insert("residentKey".into(), "discouraged".into());
+        selection.insert("requireResidentKey".into(), false.into());
         let registered = authenticator
             .do_registration(
                 origin.clone(),
@@ -688,9 +730,10 @@ mod tests {
             derived
         );
         let mut public_key = client_public_key(&rcr).unwrap();
-        public_key["challenge"] = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(derived)
-            .into();
+        *public_key.get_mut("challenge").unwrap() =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(derived)
+                .into();
         let assertion = authenticator
             .do_authentication(
                 origin,
