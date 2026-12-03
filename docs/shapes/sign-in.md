@@ -321,13 +321,18 @@ depends on our app being the provider. J2 to J4 work with any passkey.
 
 ## 9. What this changes in the work in flight
 
-- **quf.2, decision D1: answered.** No pairing-code journey for a remote
-  browser. The profile is completed for the same-computer journey. This
-  reverses the 2026-12-03 steer that put remote-browser approval in the
-  first release; `native-self-custody.md` still records that steer and
-  should be read with this shape. Whether the transcript keeps a `mode`
-  field for a later remote mechanism is the quf.2 builder's call under
-  review.
+- **quf.2, decision D1: answered and applied.** No pairing-code journey
+  for a remote browser. The contract was revised to the same-computer
+  journey and accepted on a fresh independent read (`d7a6d08`, Astra
+  round 4). This reverses the 2026-12-03 steer that put remote-browser
+  approval in the first release; the root bead records it as DECISION 3
+  and `native-self-custody.md` carries a section that points here. The
+  transcript keeps `mode` with `local` as its only legal value. That does
+  not reserve a remote meaning: a later remote mechanism needs its own
+  reviewed profile change.
+- **quf.3, release policy.** A native identity is C4 until a recovery
+  journey exists, and a passkey never recovers control
+  (`update-native-custody-release-policy`).
 - **A new intention** covers J2 to J4: passkeys as sign-in keys on a native
   identity, the admission ceremony, and the provider spike. It touches
   quf.1 only by registering a new operational kind (open item 3).
