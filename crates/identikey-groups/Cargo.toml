@@ -1,0 +1,33 @@
+[package]
+name = "identikey-groups"
+description = "Services for IdentiKey groups (identikey-group-service-v1): the registrar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+# Not published. These are product crates, and cargo-deny relies on this flag to
+# scope its licence check to third-party code (see deny.toml, [licenses.private]).
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The verifier. Every check of an entry is its; nothing here repeats one.
+identikey-group.workspace = true
+axum.workspace = true
+sqlx.workspace = true
+dcbor.workspace = true
+bs58.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# The one migrator the server runs; tests run exactly what production runs.
+identikey-keys.workspace = true
+# The fixed-seed builders of the group standard's vectors.
+identikey-group = { workspace = true, features = ["scenarios"] }
+tokio.workspace = true
+tower.workspace = true

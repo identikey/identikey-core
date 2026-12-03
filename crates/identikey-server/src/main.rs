@@ -209,6 +209,48 @@ fn router_with_keyring(
     app.fallback_service(web_assets(web_dir))
 }
 
+/// Mount the group registrar (`identikey-group-service-v1`, registrar role)
+/// under `/group-registrar` when `IDENTIKEY_GROUP_REGISTRAR=1` gave a pool.
+/// Without it the base path and everything under it are 404, never the
+/// static fallback, and no registrar table is read or written.
+fn with_group_registrar(app: Router, pool: Option<sqlx::PgPool>) -> Router {
+    use identikey_groups::registrar::{Config, Registrar, off_router};
+    match pool {
+        Some(pool) => app.merge(Registrar::new(pool, Config::default()).router()),
+        None => app.merge(off_router()),
+    }
+}
+
+/// `identikey-server group-registrar prune-founding`: the operator's
+/// maintenance, and the only way an unsettled founding proposal is dropped
+/// (no sooner than 30 days after it was first stored). Prints one line per
+/// candidate group. A database error is the process's failure.
+async fn group_registrar_command(sub: Option<&str>) -> Result<(), BoxError> {
+    use identikey_groups::{registrar, wire};
+    if sub != Some("prune-founding") {
+        return Err("usage: identikey-server group-registrar prune-founding".into());
+    }
+    let url = database_url(std::env::var("DATABASE_URL").ok())?;
+    let store = KeysStore::connect(&url).await?;
+    let report = registrar::prune_founding(store.pool(), &registrar::system_clock()).await?;
+    let mut deleted = 0usize;
+    for line in &report {
+        if line.outcome == registrar::PruneOutcome::Deleted {
+            deleted += 1;
+        }
+        println!(
+            "{} {}",
+            wire::bytes32_to_path(&line.xid),
+            line.outcome.as_str()
+        );
+    }
+    println!(
+        "{deleted} deleted, {} skipped",
+        report.len().saturating_sub(deleted)
+    );
+    Ok(())
+}
+
 /// CORS for public-client PKCE (CMS / other SPAs). Origins come from
 /// registered redirect URIs; unknown origins get no ACAO header.
 async fn spa_cors(State(provider): State<Arc<Provider>>, req: Request, next: Next) -> Response {
@@ -1881,6 +1923,9 @@ async fn main() -> Result<(), BoxError> {
         }
         return Ok(());
     }
+    if std::env::args().nth(1).as_deref() == Some("group-registrar") {
+        return group_registrar_command(std::env::args().nth(2).as_deref()).await;
+    }
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -1900,6 +1945,12 @@ async fn main() -> Result<(), BoxError> {
         std::env::var("IDENTIKEY_MANAGED_WRAP_KID").ok(),
     )?);
     tracing::info!("managed wrapping key ready");
+    // Exactly `1` mounts the group registrar; any other value fails boot.
+    let group_registrar = identikey_groups::registrar::flag_from_env(
+        std::env::var(identikey_groups::registrar::FLAG)
+            .ok()
+            .as_deref(),
+    )?;
 
     let url = database_url(std::env::var("DATABASE_URL").ok())?;
     let store = KeysStore::connect(&url).await?;
@@ -1974,16 +2025,23 @@ async fn main() -> Result<(), BoxError> {
     tracing::info!(%addr, "identikey-server listening");
 
     let dev_login = std::env::var("IDENTIKEY_DEV_LOGIN").ok().as_deref() == Some("1");
+    let registrar_pool = group_registrar.then(|| store.pool().clone());
+    if group_registrar {
+        tracing::info!("group registrar mounted at /group-registrar");
+    }
     axum::serve(
         listener,
-        router_with_keyring(
-            store,
-            provider,
-            dev_login,
-            webauthn,
-            Arc::new(account::AccountSessions::default()),
-            managed_keys,
-            local,
+        with_group_registrar(
+            router_with_keyring(
+                store,
+                provider,
+                dev_login,
+                webauthn,
+                Arc::new(account::AccountSessions::default()),
+                managed_keys,
+                local,
+            ),
+            registrar_pool,
         ),
     )
     .with_graceful_shutdown(shutdown_signal())
@@ -6194,4 +6252,63 @@ mod tests {
     }
 
     const VERIFIER: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
+
+    /// The group registrar's mount: off is 404 for the base path and every
+    /// path under it (not the static fallback's answer), on serves the
+    /// profile's `Service` map, and the rest of the app is as it was.
+    #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+    async fn group_registrar_mount(pool: sqlx::PgPool) {
+        use axum::body::Body;
+        use tower::ServiceExt;
+        let get = |app: &Router, path: &str, method: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::empty())
+                .unwrap();
+            app.clone().oneshot(request)
+        };
+        let off = with_group_registrar(test_router(KeysStore::from_pool(pool.clone())), None);
+        for path in [
+            "/group-registrar",
+            "/group-registrar/",
+            "/group-registrar/service",
+            "/group-registrar/groups/x/proposals",
+        ] {
+            for method in ["GET", "POST"] {
+                let response = get(&off, path, method).await.unwrap();
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
+            }
+        }
+        assert_eq!(
+            get(&off, "/health", "GET").await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        let on = with_group_registrar(test_router(KeysStore::from_pool(pool.clone())), Some(pool));
+        let response = get(&on, "/group-registrar/service", "GET").await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/cbor"
+        );
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        let response = get(&on, "/group-registrar/nothing", "GET").await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            get(&on, "/health", "GET").await.unwrap().status(),
+            StatusCode::OK
+        );
+    }
+
+    #[test]
+    fn group_registrar_flag_is_exact() {
+        use identikey_groups::registrar::flag_from_env;
+        assert!(!flag_from_env(None).unwrap());
+        assert!(flag_from_env(Some("1")).unwrap());
+        assert!(flag_from_env(Some("true")).is_err());
+    }
 }

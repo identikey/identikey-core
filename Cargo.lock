@@ -1641,7 +1641,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "identikey-auth"
 version = "0.1.0"
-source = "git+https://github.com/identikey/identikey-protocol.git?branch=main#e4fe668c7e6b21d6fb103d755dffcef86dd286e1"
+source = "git+https://github.com/identikey/identikey-protocol.git?branch=main#25d17a048c6490926d540029edc65c2cccbca60b"
 dependencies = [
  "blake3",
  "bs58",
@@ -1653,6 +1653,34 @@ dependencies = [
  "thiserror 2.0.19",
  "windows",
  "zeroize",
+]
+
+[[package]]
+name = "identikey-group"
+version = "0.1.0"
+source = "git+https://github.com/identikey/identikey-protocol.git?branch=main#25d17a048c6490926d540029edc65c2cccbca60b"
+dependencies = [
+ "blake3",
+ "dcbor",
+ "ed25519-dalek",
+ "sha2 0.10.9",
+ "thiserror 2.0.19",
+]
+
+[[package]]
+name = "identikey-groups"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bs58",
+ "dcbor",
+ "identikey-group",
+ "identikey-keys",
+ "sqlx",
+ "thiserror 2.0.19",
+ "tokio",
+ "tower",
+ "tracing",
 ]
 
 [[package]]
@@ -1689,12 +1717,13 @@ dependencies = [
 [[package]]
 name = "identikey-log"
 version = "0.1.0"
-source = "git+https://github.com/identikey/identikey-protocol.git?branch=main#e4fe668c7e6b21d6fb103d755dffcef86dd286e1"
+source = "git+https://github.com/identikey/identikey-protocol.git?branch=main#25d17a048c6490926d540029edc65c2cccbca60b"
 dependencies = [
  "bc-components",
  "bc-envelope",
  "blake3",
  "dcbor",
+ "ed25519-dalek",
  "fips204",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
@@ -1764,6 +1793,7 @@ dependencies = [
  "bc-xid",
  "dcbor",
  "identikey-auth",
+ "identikey-groups",
  "identikey-keys",
  "identikey-oidc",
  "identikey-recovery",

@@ -19,6 +19,7 @@ identikey-keys.workspace = true
 identikey-oidc.workspace = true
 identikey-recovery.workspace = true
 identikey-auth.workspace = true
+identikey-groups.workspace = true
 
 axum.workspace = true
 bc-components.workspace = true

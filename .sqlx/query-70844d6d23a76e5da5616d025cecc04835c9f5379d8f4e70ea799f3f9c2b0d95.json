@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE group_registrar_proposals SET op = $3, keys = $4, approved = $5\n         WHERE xid = $1 AND entry_hash = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Bytea",
+        "Bytea",
+        "Bytea",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "70844d6d23a76e5da5616d025cecc04835c9f5379d8f4e70ea799f3f9c2b0d95"
+}

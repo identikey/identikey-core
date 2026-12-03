@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT pg_try_advisory_xact_lock($1, $2) AS \"got!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "got!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "cec2cd434e4b38984f2894d596ff84bbfcdd8f08c226d38e2cefba6a7922026e"
+}

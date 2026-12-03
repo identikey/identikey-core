@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT stored_at FROM group_registrar_proposals WHERE xid = $1 AND parent IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stored_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "group_registrar_proposals",
+            "name": "stored_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "67747265fc701eebb9381677053f2a96605b9b36992d4a3b6213c3010f752ce2"
+}

@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT entry_hash, seq, unreadable, settled FROM group_registrar_entries\n         WHERE xid = $1 AND entry_hash = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "group_registrar_entries",
+            "name": "entry_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "group_registrar_entries",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "unreadable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "group_registrar_entries",
+            "name": "unreadable"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "settled",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "group_registrar_entries",
+            "name": "settled"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4e59089e735b5f38cedcc18ff060d0bd56df6aa5d5807beeba25ff9c4a29ec23"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM group_registrar_proposals WHERE xid = $1 AND parent IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e1574f05d271a81464c6dc129148ecb839fb8ad8c58dac5237ff03bdacb428cc"
+}

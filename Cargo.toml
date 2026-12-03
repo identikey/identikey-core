@@ -74,6 +74,10 @@ identikey-recovery = { path = "crates/identikey-recovery", version = "0.1.0" }
 # Track protocol main. Cargo.lock records the revision used by CI.
 identikey-auth = { git = "https://github.com/identikey/identikey-protocol.git", branch = "main", version = "0.1.0" }
 identikey-log = { git = "https://github.com/identikey/identikey-protocol.git", branch = "main", version = "0.1.0" }
+# The group verifier (identikey-group-v1). The registrar calls it and
+# re-implements none of its checks (openspec group-registrar).
+identikey-group = { git = "https://github.com/identikey/identikey-protocol.git", branch = "main", version = "0.1.0" }
+identikey-groups = { path = "crates/identikey-groups", version = "0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
