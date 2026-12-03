@@ -1,0 +1,163 @@
+{
+  "schema_version": "1.0",
+  "id": "res-quf-1-authority",
+  "packet_id": "pkt-quf-1-contract",
+  "signer": {
+    "id": "agt-quf-builder-1",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-quf-builder-1"
+    }
+  },
+  "artifacts": [
+    {
+      "path": "groups/identikey-core-quf.1/packet.json",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "groups/identikey-core-quf.1/review-r1.packet.json",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "groups/identikey-core-quf.1/review-r2.packet.json",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/adr-amendments.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/design.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/proposal.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/reviews/2026-12-03-r1-advise.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/reviews/2026-12-03-r2-advise.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/specs/native-identity-history/spec.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/steer.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/tasks.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/vectors/README.md",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/vectors/crosscheck-expected.txt",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/vectors/crosscheck/.gitignore",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/vectors/crosscheck/Cargo.toml",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/vectors/crosscheck/src/main.rs",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/vectors/gen_vectors.py",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/vectors/native-identity-v2.json",
+      "role": "architecture-evidence"
+    },
+    {
+      "path": "openspec/changes/add-native-identity-authority/vectors/pq-signatures.txt",
+      "role": "architecture-evidence"
+    }
+  ],
+  "evidence": {
+    "kind": "command",
+    "command": "python3 openspec/changes/add-native-identity-authority/vectors/gen_vectors.py --check",
+    "exit_code": 0,
+    "output_tail": "ok: 52 scenarios, 42 records; independent Rust rebuild/identifier and seeded PQ signature comparison passed; accepted contract hashes: 10 pass"
+  },
+  "disposition": "pass",
+  "promoted": false,
+  "commit": {
+    "sha": "c7ea352ad1e58de9c845a58874f130ff7cf75660",
+    "paths": [
+      "groups/identikey-core-quf.1/packet.json",
+      "groups/identikey-core-quf.1/review-r1.packet.json",
+      "groups/identikey-core-quf.1/review-r2.packet.json",
+      "openspec/changes/add-native-identity-authority/adr-amendments.md",
+      "openspec/changes/add-native-identity-authority/design.md",
+      "openspec/changes/add-native-identity-authority/proposal.md",
+      "openspec/changes/add-native-identity-authority/reviews/2026-12-03-r1-advise.md",
+      "openspec/changes/add-native-identity-authority/reviews/2026-12-03-r2-advise.md",
+      "openspec/changes/add-native-identity-authority/specs/native-identity-history/spec.md",
+      "openspec/changes/add-native-identity-authority/steer.md",
+      "openspec/changes/add-native-identity-authority/tasks.md",
+      "openspec/changes/add-native-identity-authority/vectors/README.md",
+      "openspec/changes/add-native-identity-authority/vectors/crosscheck-expected.txt",
+      "openspec/changes/add-native-identity-authority/vectors/crosscheck/.gitignore",
+      "openspec/changes/add-native-identity-authority/vectors/crosscheck/Cargo.toml",
+      "openspec/changes/add-native-identity-authority/vectors/crosscheck/src/main.rs",
+      "openspec/changes/add-native-identity-authority/vectors/gen_vectors.py",
+      "openspec/changes/add-native-identity-authority/vectors/native-identity-v2.json",
+      "openspec/changes/add-native-identity-authority/vectors/pq-signatures.txt"
+    ]
+  },
+  "summary": "Native identity v2 architecture accepted by fresh fable-arch-review r2 after one send-back; 52 scenarios/42 records pass. Contract only: runtime, upstream publication, durable storage, document codec, and shared ADR/spec fold remain downstream. First-contact second-genesis, retired-key freeze, immutable pin and successor-loss risks remain explicit.",
+  "signature": {
+    "mode": "stand-in",
+    "stand_in_id": "agt-quf-builder-1",
+    "content_hash": "sha256:f502055918f43c6135f7b46c3d041a096c7b69fc46f321c65320814216bebac0",
+    "signed_at": "2026-12-03T17:21:45.700488Z"
+  },
+  "raw_ref": "openspec/changes/add-native-identity-authority/reviews/2026-12-03-r2-advise.md",
+  "distilled": {
+    "disposition": "pass",
+    "summary": "Native identity v2 architecture accepted by fresh fable-arch-review r2 after one send-back; 52 scenarios/42 records pass. Contract only: runtime, upstream publication, durable storage, document codec, and shared ADR/spec fold remain downstream. First-contact second-genesis, retired-key freeze, immutable pin and successor-loss risks remain explicit.",
+    "verify_command": "python3 openspec/changes/add-native-identity-authority/vectors/gen_vectors.py --check",
+    "verify_exit": 0,
+    "commit_sha": "c7ea352ad1e58de9c845a58874f130ff7cf75660",
+    "changed_files": [
+      "groups/identikey-core-quf.1/packet.json",
+      "groups/identikey-core-quf.1/review-r1.packet.json",
+      "groups/identikey-core-quf.1/review-r2.packet.json",
+      "openspec/changes/add-native-identity-authority/adr-amendments.md",
+      "openspec/changes/add-native-identity-authority/design.md",
+      "openspec/changes/add-native-identity-authority/proposal.md",
+      "openspec/changes/add-native-identity-authority/reviews/2026-12-03-r1-advise.md",
+      "openspec/changes/add-native-identity-authority/reviews/2026-12-03-r2-advise.md",
+      "openspec/changes/add-native-identity-authority/specs/native-identity-history/spec.md",
+      "openspec/changes/add-native-identity-authority/steer.md",
+      "openspec/changes/add-native-identity-authority/tasks.md",
+      "openspec/changes/add-native-identity-authority/vectors/README.md",
+      "openspec/changes/add-native-identity-authority/vectors/crosscheck-expected.txt",
+      "openspec/changes/add-native-identity-authority/vectors/crosscheck/.gitignore",
+      "openspec/changes/add-native-identity-authority/vectors/crosscheck/Cargo.toml",
+      "openspec/changes/add-native-identity-authority/vectors/crosscheck/src/main.rs",
+      "openspec/changes/add-native-identity-authority/vectors/gen_vectors.py",
+      "openspec/changes/add-native-identity-authority/vectors/native-identity-v2.json",
+      "openspec/changes/add-native-identity-authority/vectors/pq-signatures.txt"
+    ],
+    "blockers": [],
+    "raw_ref": "openspec/changes/add-native-identity-authority/reviews/2026-12-03-r2-advise.md"
+  }
+}

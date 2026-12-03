@@ -11,7 +11,7 @@
 - [x] R1-3 (advise r1): state how a verifier treats a version 2 genesis for a XID it already holds as hosted or document-governed, and the reverse; note it in the store-lane handoff.
 - [x] R1-4 (advise r1): put `pin-required` in the candidate order of section 11 with the dropped-rival consequence, list `pin-noncontiguous` and `pin-missing`, give the outcomes of setting a pin over stored state, say a wrong pin is permanent, and add a pinned run with a bad signature or commitment in the middle.
 - [x] R1-5 (advise r1): answer or decline notes N1 to N4 of `reviews/2026-12-03-r1-advise.md` in the text.
-- [ ] Commit exact owned architecture artifacts and record acceptance/evidence
+- [x] Commit exact owned architecture artifacts and record acceptance/evidence (artifact commit `c7ea352`; `groups/identikey-core-quf.1/result.json`)
 
 Handoffs, not implementation claimed here:
 
