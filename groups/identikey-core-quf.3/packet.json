@@ -1,0 +1,77 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-quf-3-release-contract",
+  "node_id": "identikey-core-quf.3",
+  "change_id": "update-native-custody-release-policy",
+  "capability": "native-custody-release",
+  "role": "worker",
+  "requester": {
+    "id": "agt-quf-orchestrator",
+    "kind": "group",
+    "harness": "codex",
+    "interface": "gpt-6-astra",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-quf-orchestrator"
+    }
+  },
+  "assignee": {
+    "id": "agt-quf-builder-3",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok-4.7-build-fast",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-quf-builder-3"
+    }
+  },
+  "goal": "- Goal: Turn existing custody release obligations into an explicit achievable first-release contract.\n- Landing: update-native-custody-release-policy\n- Capability: native-custody-release (new unless mapped to an existing capability during change preparation)\n- Rigor: architecture\n- Depends on: identikey-core-quf.1\n- Repository: core ADR-007/008 and existing pre-rotation task identikey-core-zan.5\n- Assumptions: Provisional: consume the chosen identity profile. Keep N>=2 resolver hosts including one outside the operator domains unless the human explicitly amends ADR-007. User retained required pre-rotation support under ADR-008 on 2026-12-03; reuse zan.5. Enablement stays conditional on a separately custodied successor and recovery path. Do not offer deferral as the selected policy. A second backup is not a second resolver and a reserved field is not support. Decide operational device backend preference without silently changing enrolled keys. If preserving a gate requires extra implementation artifacts, insert those dependencies before activating descendants.\n- Group: human-gate\n- Members / roles: human Duke; conductor current thread; worker fable-design; fresh independent architecture reader; complementary wallet/store lanes form a weave after verifier lands\n- Density: standard (registry baseline raised for protocol/auth/schema blast)\n- Surface: packet-only\n- Assignee: fable-design; Fable claude-fable-5-2 medium for initial architecture, Sol gpt-6.1-sol medium for implementation per current ladder\n- Consult: existing Fable consult incorporated in docs/native-self-custody.md; another consult only if new evidence changes the plan\n- Architecture: review-pair; initial protocol/schema/durability draft Fable medium; gating reader selected by vary-reader at preparation, skipping final author's vendor (Astra for Fable-authored contract, Fable for OpenAI-authored contract). Consultation is not acceptance.\n- Activation: needs human; planning only, no implementation grant\n- Acceptance: Written release criteria identify how pre-rotation support is met, disabled without the successor separation and recovery prerequisites, and how resolver diversity is met. No pre-rotation deferral is selected. Existing tasks have dispositions; no implied waiver or duplicated pre-rotation implementation.\n- Status of contract: provisional; detailed contract prepared only after upstream artifacts land\n\n- Shape constraint (2026-12-03): docs/shapes/sign-in.md J1 is this release; J5 remote pairing is not offered. J2-J4 passkeys and J6-J8 are not this campaign. Passkey possession never grants control recovery.\n\nConsume accepted authority c7ea352 and docs/shapes/sign-in.md. Deliver reviewed release-policy contract only. Root DECISION 3 resolves D1: same-computer approval; no pairing-code remote journey; passkeys future intention, never identity recovery. No implementation or shared living-spec edits.",
+  "anchors": [
+    {
+      "symbol": "openspec/changes/add-native-identity-authority/design.md",
+      "invariant": "Accepted c7ea352 authority rules; commitment semantics and first-contact limits remain unchanged."
+    },
+    {
+      "symbol": "identikey-core-quf root notes",
+      "invariant": "User retained support gate; no guardian implementation or resolver waiver."
+    }
+  ],
+  "acceptance": {
+    "kind": "journey",
+    "journey": "Written release criteria identify how pre-rotation support is met, disabled without the successor separation and recovery prerequisites, and how resolver diversity is met. No pre-rotation deferral is selected. Existing tasks have dispositions; no implied waiver or duplicated pre-rotation implementation."
+  },
+  "out_of_scope": [
+    {
+      "item": "runtime implementation and shared ADR/living-spec edits",
+      "tracked_as": "Downstream quf nodes and orchestrator fold/docs pass"
+    },
+    {
+      "item": "push, production deployment, hosted identity migration",
+      "tracked_as": "Not authorized by this campaign"
+    }
+  ],
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "openspec/changes/update-native-custody-release-policy",
+      "groups/identikey-core-quf.3"
+    ],
+    "do_not": [
+      "fold",
+      "push",
+      "deploy",
+      "edit shared docs or living specs",
+      "touch another lane or lease"
+    ]
+  },
+  "load_class": "intention-critical",
+  "rigor": "architecture",
+  "density": "standard",
+  "surface": "packet-only",
+  "inherited": [
+    "User retained pre-rotation support gate; enable only with successor separation and recovery.",
+    "Source shape governs: J1 first release; J5 not offered; J2-J4 and J6-J8 separate future work.",
+    "Parent validated accepted authority hashes and closed quf.1.",
+    "Exact-path local commits; no push/deploy."
+  ]
+}
