@@ -45,3 +45,20 @@ and not this lane's to settle.
   fixture changes where the example replaces the witness and says so.
   The loose "goes on serving" is a note for the profile's authors; the
   profile is not changed here.
+
+## After the second advise
+
+- (orchestrator) DECISION 12 on bead identikey-core-rd3, 2026-12-02,
+  after the second advise sent back on one new point
+  (`reviews/2026-12-02-advise-2.md`). Take the lane's recommendation:
+  write out the reader's chain exactly (0 founding; 1 first delegation;
+  2 second grant delegated; 3 D and E added; 4 A and B dropped; 5 a
+  policy entry replacing W with K and keeping both grants; every entry
+  settled by W; the bundle admitted with no head at tip 5), the witness
+  under test being K, in the scenario and in `design.md`; take the four
+  non-blocking notes; walk that chain and the W2 chain of
+  `settle-parent-unknown` entry by entry against the group standard and
+  the verifier before sending; third read by the same reader, limited
+  to the diff from `23634cf`. If it sends back, return with the review
+  and do not amend. If it accepts, implement, test, commit unpushed,
+  and report `landed`.

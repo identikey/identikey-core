@@ -427,7 +427,13 @@ bytes.
   its meaning, and it reads it by its text key, alone, whatever else
   the map holds. Whether the verifier reads the entry is its own
   answer, `why_unreadable`, asked with the `kind` and `body` of the
-  map; the witness keeps no list of kinds. An entry that is unreadable
+  map; the witness keeps no list of kinds. `why_unreadable` takes an
+  `Entry` and reads only its `kind` and `body`, so inspection has one
+  private adapter that builds an `Entry` holding those two and nothing
+  real in its other fields, calls the classifier, and drops it. That
+  value is never a decoded entry: it is not checked, replayed, or
+  stored. `None` from the classifier means "not unreadable", not
+  "valid". An entry that is unreadable
   by §15 has no body the witness may interpret, so a `seq` in it is
   not a sequence, and a map with no text `kind` or no byte-string
   `body` gives none either;
@@ -798,9 +804,14 @@ in each scenario.
   delta's scenario of that name uses the example as it stands: the
   delivered rival is `ignored`, makes no finding, and the witness
   settles again after the operator ends recovery. A second scenario
-  moves the replacement of the witness to the example's last entry,
-  so the admitted successor has signed nothing; there the case holds
-  as written, with no recovery. The line's "goes on serving" is loose
+  (DECISION 12, the reader's chain) keeps the example's people and its
+  retirement and puts the replacement of the witness last, so the
+  admitted successor K has signed nothing: 0 founding (A, B, C, every
+  rule `2 of owner`, witness W, exit X); 1 a first grant delegated; 2
+  a second grant delegated; 3 D and E added; 4 A and B dropped; 5 a
+  policy entry replacing W with K and keeping both grants; every entry
+  settled by W; the bundle admitted with no head at the tip 5. There
+  the case holds as written, with no recovery. The line's "goes on serving" is loose
   for the example itself, which is a note for the profile's authors
   and changes no rule.
 
@@ -823,6 +834,53 @@ changes and no change of architecture. Each is taken as asked.
 | 4 | The admitted record keeps an accepted head; the recovery write is in the admission's transaction, and in its own on a delivery | "Tables", "The record", "Inspection", "Admission"; delta |
 | 5 | `full_page_writes` checked with `fsync`, at mount and by the writing commands; storage that honours a flush stated as a duty | "Durability"; delta, "The register" |
 | 6 | `recovery-not-left-by-import` has the withheld receipt at the next sequence and ends in recovery | delta, "Recovery" |
+
+### The two successor chains, walked
+
+Each entry of both chains was checked against the group standard (§6,
+§8) and the verifier (`state.rs`, `check.rs`, and the builders the
+`replaced-keys` vector uses for the §9.2 example).
+
+`witness-admission`, the successor (K under test):
+
+| Seq | Entry | Approved by the state before it | Not a no-op because |
+|---|---|---|---|
+| 0 | Founding: owners A, B, C; every rule `2 of owner`; witness W; exit X | signed by A, B, C, as `three_owners(2)` | founding |
+| 1 | Delegate grant 1, proposer A | A and B, two owners of three | the grant is not standing (`apply_delegate`) |
+| 2 | Delegate grant 2, proposer A | A and B | a different grant, not standing |
+| 3 | Roster: set D and E as owners, proposer A | A and B for the rule; D and E sign as added keys (§8.5) | two members added |
+| 4 | Roster: drop A and B, proposer C | C and D, two of the five owners; three owners remain, so `2 of owner` can still be met | two members dropped |
+| 5 | Policy: witness W to K, `keep` both grants, the rest as it was, proposer C | C and D, two of three owners | the witness key changes; both kept grants are standing (`apply_policy`) |
+
+Each receipt is by W, the witness key of the policy before its entry
+(§9), the one at 5 included. The entries at 3 and 4 are the example's
+own, signed as the vector signs them. The rival (a delegation of a
+third grant at sequence 1, by A and B, settled by W) passes the first
+check against the state at 0 and fails the second against the state
+at 5 three ways: W is not `policy.witness.key`, A's and B's approvals
+are not live, and the proposer A is not a member. `holds_at` reads the
+end state alone, so replacing W at 5 and not at 2 changes nothing in
+that. The entry at 6 (a delegation by C, signed by C and D) is
+approved by the state at 5 and settled by K.
+
+`settle-parent-unknown`, the successor (K under test, predecessor W1):
+
+| Seq | Entry | Approved by the state before it | Not a no-op because |
+|---|---|---|---|
+| 0 | Founding: owners A, B, C; every rule `2 of owner`; witness W1; exit X | A, B, C | founding |
+| 1 | Delegate grant 1, proposer A | A and B | the grant is not standing |
+| 2 | E2, policy: witness W1 to K, `keep` grant 1, proposer A | A and B | the witness key changes |
+| 3 | E3, delegate grant 2, proposer A | A and B, against the state at 2 | a different grant |
+
+The receipts at 0 to 2 are by W1. Admission with the entries at 0 and
+1 and the tip at 1: the verifier accepts a chain that ends at the
+given tip with no head, and no receipt in it is under K. E3 before E2:
+its parent is no row, `parent-unknown` at G4 with the tip at 1. E2
+delivered: decoded, parent is the tip, no row, settled against the
+state at 1 by W1's receipt, so an imported row with `own` false, and
+inspection found nothing under K. E3 again: the state at the tip
+names K (G6, G9), no finding, parent is the tip, approved, not
+expired; settled at 3.
 
 Also changed, on the orchestrator's note after that review: admission
 no longer refuses a group whose tip does not name K (above), which the
@@ -866,7 +924,7 @@ witness; its register is the decision". It records:
 | Where the tip and the state live | Derived from the rows | Nothing to keep in step with the row. |
 | Recovery state | A flag on the key's row, with an evidence table | One durable write for the key (6.10). |
 | What ends recovery | `end-recovery` with both statements | 6.10: only the operator, after both. |
-| Recovery start vs. the request | Its own committed transaction at G2 | Stands whatever the request answers. |
+| Recovery start vs. the request | On a delivery, its own committed transaction at G2; at admission, the admission's transaction | Stands whatever the request answers; 6.3 asks for one write at admission. |
 | "Entry bytes can be read" | The envelope's first element, as defined under "Inspection" | The profile leaves it open; one reader for a valid and an invalid `op`. |
 | Rival judging | Two calls of `verify` on a bundle built on the witness's chain | No rule of §9.2 or §14.1 is repeated here. |
 | Admission inputs | XID, bundle file, tip sequence, tip entry hash; a tip that does not name K is admitted with a notice | Profile 6.3, which allows a tip that is behind. |
@@ -874,3 +932,19 @@ witness; its register is the decision". It records:
 | Custody sources | Witness key, OP signing keys, managed account keys, through a trait | Profile 10.2 says "any of its services". |
 | Durability | `synchronous_commit = on` per write; `fsync` or `full_page_writes` off is refused at mount and by the writing commands | Rule 2. |
 | Shared check helpers | Moved from `registrar` to a crate-private `check` | One copy of the key-element rule the registrar's reviews settled. |
+
+## After the second advise
+
+`reviews/2026-12-02-advise-2.md` ruled the six changes resolved and
+sent back at `23634cf` on one new point: the second `witness-admission`
+fixture named no valid chain. By DECISION 12 (orchestrator, `steer.md`)
+the reader's chain is written out in the scenario and above, and both
+successor chains are walked entry by entry. Its notes are taken: the
+classification adapter is stated under "Inspection"; "Admission with a
+head" carries the head through an extension and both rival outcomes
+and keeps the head's summary, not a signed head; the summary row on
+the recovery start names both transactions; the successor bundle has
+no head. From its rulings: "Unsafe database settings" lists
+`end-recovery`; the deliveries of `recovery-not-left-by-import` are in
+another group; and sequence 0 for a founding entry does not depend on
+its body. No mechanism changed.
