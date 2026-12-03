@@ -1330,6 +1330,73 @@ contract reads when the governed actor is a group and not a keyspace.
 
 ---
 
+## ADR-014: identikey-core hosts a group witness; its register is the decision ✅ Decided 2026-12-02
+
+**Status.** Records the architecture of `openspec/changes/add-group-witness` (capability
+`group-witness`), accepted by the independent architecture review in
+`openspec/changes/add-group-witness/reviews/2026-12-02-advise-3.md`. The protocol is
+`identikey-protocol` `docs/standards/identikey-group-service-v1.md` section 6; this
+repository implements it and does not extend it.
+
+**Context.** A group under `witness-v1` (ADR-013's amendment) needs one party to order its
+entries: to say which entry is the one at a sequence, to put a time on it, and to say what
+is current. The one thing that party must never do is sign receipts for two entries at one
+sequence of one group. Everything else it gets wrong is a failure to serve; that one is a
+fork the group cannot repair without its exit key.
+
+**Decision.**
+
+1. **A separate trust role.** With `IDENTIKEY_GROUP_WITNESS=1` identikey-core is an
+   ordering authority for the groups whose state names its witness key: a witness set of
+   one, trusted for order, clock, and currentness, and for nothing else. It is not the OP
+   and not the registrar. It shares no table with the registrar and is mounted beside it
+   at `/group-witness`. Off is the default, and off touches no witness table and creates
+   no key.
+2. **The register row is the decision.** A request to settle writes one row of
+   `group_witness_rows` and commits it before any signature exists. The receipt is signed
+   from the row afterwards, and again whenever it is asked for; the witness's own receipts
+   are never stored. A process that dies between the commit and the answer has decided:
+   the next request, read, or head answers from the row.
+3. **The store refuses a second row.** One row for a sequence of a group is a primary
+   key. A row names the row before it by a foreign key, with a check that closes the SQL
+   NULL hole. Rows cannot be updated, deleted, or truncated (triggers). The group's turn
+   (an advisory lock, class `0x4947_5701`) orders requests; the constraints hold whatever
+   the code does.
+4. **The database's durability is a safety property.** Every writing transaction sets
+   `synchronous_commit = on`. The mount and the writing commands refuse a database that
+   reports `fsync` or `full_page_writes` off. Storage that honours a flush is the
+   operator's duty: the software cannot see it.
+5. **A restore is a recovery.** A restore from backup, a failover that can lose
+   acknowledged commits, or a volume that comes back older than it was may have lost rows
+   whose receipts are already out. The software cannot see a missing row. The operator
+   runs `identikey-server group-witness start-recovery` before the server serves again.
+6. **A register in doubt stops signing.** A key is in recovery when the register has no
+   record of it (unless this boot created it), when it is shown a receipt under that key
+   that no row explains, or when the operator says so. In recovery the witness signs no
+   new receipt and no head, in any group; it still answers from its rows. Every new
+   decision and every head takes the key's row `FOR SHARE` as its last check, so a
+   recovery that committed first is seen whichever group it started in. Recovery ends only
+   by the operator's `end-recovery` with both statements: the register holds every receipt
+   the key has signed, and nothing else signs with the key.
+7. **Every check is the verifier's.** Entries, receipts, bundles, and the stored record
+   are checked by the `identikey-group` crate. The witness adds the gates of profile 6.4
+   in the profile's order and nothing of its own.
+
+**Consequences.**
+
+- One witness key per deployment. Changing the key under a register that holds rows the
+  old key settled is refused at boot in this version.
+- The witness's clock is in every receipt and head. A host whose clock is wrong signs
+  wrong times; keeping it right is the operator's duty.
+- The count of groups founded by route is capped (1,024) and never frees, because rows
+  are permanent. Admission by the operator is not capped.
+- While a key is in recovery its groups can leave only by the exit path. That is the cost
+  of refusing to guess, and it is why the mount fails closed.
+- The custody route reads every custody record with a managed key on each request. It is
+  acceptable while the witness is off by default; an index is a later change.
+- Whether the witness is turned on for `auth.identikey.me`, and with which key, is not
+  decided here. No production witness key exists.
+
 ## Open questions
 
 1. **Pre-rotation.** ~~Open~~ — decided as **ADR-008** (adopt). Whether `bc-xid` implements it

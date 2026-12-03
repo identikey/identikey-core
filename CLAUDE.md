@@ -110,6 +110,70 @@ Postgres like the schema tests:
 pool, and prune scenarios. `dcbor::CBOR` is not `Send`, so a handler
 must not hold one across an `.await`.
 
+Group witness (`add-group-witness`, witness role of the same profile,
+section 6; ADR-014): module `crates/identikey-groups/src/witness`
+(`mod.rs` routes and gates, `store.rs`, `inspect.rs`, `admin.rs`),
+server glue `crates/identikey-server/src/group_witness.rs`, tables
+`group_witness_keys`, `group_witness_groups`, `group_witness_rows`, and
+`group_witness_recovery_events` (migration `0012`). Mounted at
+`/group-witness` only when `IDENTIKEY_GROUP_WITNESS` is exactly `1`; any
+other value fails boot, and unset makes the base path and everything
+under it 404, touches no witness table, and creates no key. It is not
+set on the production guest, and no production witness key exists: that
+key is the human's to create. The key is one Ed25519 seed, from
+`IDENTIKEY_GROUP_WITNESS_KEY` (64 hex) or else the file
+`group-witness.key` under `IDENTIKEY_DATA_DIR` (hex, mode 0600), which
+the server creates on first boot. A key the register has no record of
+starts in recovery unless that boot created it, so moving a key onto a
+fresh database, or setting the variable on a first boot, gives a witness
+that refuses to sign until the operator ends recovery. Boot fails if the
+register holds rows another key settled as its own, and if the database
+reports `fsync` or `full_page_writes` off.
+
+The witness never signs two receipts at one sequence of one group
+because the row is written and committed before any signature, one row
+per `(xid, seq)` is a primary key, and rows cannot be updated or
+deleted. Do not weaken those constraints or triggers, and do not delete
+witness rows by hand. Three duties are the operator's and the software
+cannot check them. A restore from backup, a failover that can lose
+acknowledged commits, or a volume that comes back older is a recovery:
+run `start-recovery` before the server serves again. The host clock is
+in every receipt and head. The storage must honour a flush.
+
+Operator commands (need `DATABASE_URL` and the key; they never create a
+key and are not HTTP routes):
+
+    identikey-server group-witness status
+    identikey-server group-witness start-recovery [--note <text>]
+    identikey-server group-witness end-recovery --register-complete --sole-signer [--note <text>]
+    identikey-server group-witness admit --xid <base58> --bundle <file> \
+        --tip-seq <n> --tip-entry <base58> [--max-bytes <n>]
+
+`end-recovery` changes nothing without both statements: the register
+holds every receipt this key has signed, and nothing else signs with
+this key. `admit` takes a group's whole settled log and the tip its
+owners gave the operator (default cap 8 MiB); it exits non-zero when it
+does not admit. A bundle that holds a receipt under this key that no row
+explains puts the key into recovery, admitted or not. In recovery the
+witness answers `witness-recovering` to every new settlement and head,
+in every group, and still serves reads and repeats of what it settled.
+The founding limit is 1,024 groups by route (`witness::MAX_GROUPS`).
+The custody route (`POST /group-witness/custody`) reports the witness
+key, the OP signing keys, and the managed keys of hosted accounts
+(`KeysStore::managed_ed25519_publics`); a later change that signs group
+approvals with any other key adds it to `ServerCustodian`.
+
+Tests need real Postgres like the registrar's, with `fsync` on:
+
+    DATABASE_URL=postgres://$USER@localhost:5432/identikey-core-sqlx PGUSER=$USER \
+      cargo test -p identikey-groups --test witness
+
+`tests/witness/` is one test binary with one test per witness case of
+profile section 11, under its name, plus the scenarios of the
+`group-witness` capability. `witness::Probe` stops a request at four
+points for the restart tests; a new `Witness` over the same database and
+key is a restart.
+
 Production OP origin (ADR-004): `https://auth.identikey.me`
 (issuer, WebAuthn RP ID, `WEBAUTHN_EXPECTED_ORIGIN`). Discovery:
 `https://auth.identikey.me/.well-known/openid-configuration`.
