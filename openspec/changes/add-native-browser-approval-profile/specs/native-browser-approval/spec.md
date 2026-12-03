@@ -1,8 +1,7 @@
 # native-browser-approval
 
-Draft delta, 2026-12-03. D1 is resolved as same-computer only. No
-requirement in this file is pending that decision. Acceptance waits
-on a fresh independent read of this scope.
+Delta, 2026-12-03. D1 is resolved as same-computer only. Astra round
+4 accepts this architecture contract. Fold is still the parent's.
 
 ## ADDED Requirements
 

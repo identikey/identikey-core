@@ -1,7 +1,7 @@
 # add-native-browser-approval-profile
 
-> **PENDING** a fresh independent read of the same-computer scope. D1
-> is resolved and is not the reason for this banner.
+> **ACCEPTED** as an architecture contract, 2026-12-03, Astra round 4.
+> Not folded. No runtime in this node. D1 is same-computer only.
 
 Bead `identikey-core-quf.2`. Architecture rigor, human-gate. Initial
 architecture draft by Fable 5.2 (`claude-fable-5-2`), 2026-12-03. This is
@@ -21,10 +21,11 @@ lines 264-319), root bead grant and steer notes, living specs
 `oidc-provider`, `pq-state-chain`, `xid-resolution`. The sibling
 contract `add-native-identity-authority` (quf.1) is accepted at
 `c7ea352`. This profile uses that interface and does not redefine
-it. Outcome: **same-computer contract, awaiting a fresh read**.
+it. Outcome: **same-computer contract, accepted at architecture
+review round 4**.
 Authority: root bead GRANT 2026-12-03 covers preparing this contract.
-D1 is resolved as option D. The banner stays PENDING until the
-fresh read of that scope accepts.
+D1 is resolved as option D. Astra round 4 accepts this architecture
+contract. Fold and runtime are not this node.
 
 ## Why
 

@@ -6,8 +6,10 @@ This node is architecture only. It owes a reviewed contract, not code.
       check value, and remote opt-in are out of the spec. `mode` is
       `local`; other values are rejected. Passkeys are not this
       change. H1 and the leakage tests stay for quf.8.
-- [ ] Fresh independent review of this revised contract. The round 1
-      and round 2 verdicts do not cover the scope change.
+- [x] Fresh independent review of the same-computer contract. Astra
+      round 4 accepts (`reviews/2026-12-03-astra-advise-r4.md`).
+      Rounds 1–3 do not. No remaining architecture defect. Runtime
+      and fold stay with quf.8 and the parent.
 - [x] Orchestrator ruled on O1 to O6 (`steer.md`, root DECISION 2).
       Applied in `decision.md`. D1 is not part of that ruling.
 - [x] Independent architecture review by Astra, rounds 1 and 2
