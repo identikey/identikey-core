@@ -156,6 +156,13 @@ single-source accept and never a cache fallback.
 Ordinary J1 sign-in stays on ADR-007's cached tier: the OP checks the
 head in its own store.
 
+A resolver-set change is a key-graph change (ADR-007 decision 4, kept
+by the native amendment at `c7ea352`). Before the wallet signs it, a
+fresh K=2 read must come from the resolver set the accepted head
+already declares. A proposed replacement host is not in that set and
+is not a vote. A head the wallet already holds, and a backup, are not
+the missing fresh reply. There is no exemption for this write.
+
 ### D6. J1 only. The control key is never a device key.
 
 - J1 is the only sign-in journey. J5 does not exist, including behind
@@ -262,8 +269,16 @@ native bindings refuse each other.
 - One host stale: take the longer chain; do not rewind a held head.
 - A wallet restored from an old backup does not sign from the stale tip.
 - A local backup or export is not a reply.
-- A control-signed record changes the declared hosts. A reader that
-  follows the new head uses the new set. No resolver UI.
+- Resolver-set change, no UI. The fresh K=2 read uses only the set the
+  accepted head already declares.
+  - N=2, one declared host withholding: the wallet refuses and signs
+    no record.
+  - Both declared hosts answering: a control-signed record changes the
+    set, and a reader that follows the new head uses the new set.
+  - Operator withheld and relocation still succeeding: only from an
+    already-declared three-host set with two independent hosts
+    answering. That run does not apply to an identity that declared
+    only two hosts.
 
 ### quf.8
 
@@ -278,7 +293,10 @@ route exists in the build.
 - A person states who operates each declared host and that the operator
   holds no credential to the independent one. A test cannot show this.
 - Documents separate what shipped from enablement, guardians,
-  superseding recovery, and J2–J8, and they state the R1 floor limit.
+  superseding recovery, and J2–J8. They state the R1 floor limit,
+  including that operator withholding at N=2 also blocks resolver
+  relocation, potentially indefinitely, and that relocation is
+  proactive while the current set can still supply K=2.
 - A deployment procedure, not executed.
 - The package is read by someone who did not write it.
 
@@ -298,11 +316,11 @@ Native mode is released only when every row holds.
 | G4 | One durable identity across restart and restore; control signatures need an explicit unlock | quf.5 |
 | G5 | Enrolled device key never substituted; storage shown accurately | quf.5, quf.9 |
 | G6 | OP holds no user signing key; one authority mode per XID; lookups from the accepted head | quf.6 |
-| G7 | N≥2, one independent host by D5 and R2, K=2, R1 evidence, resolver-set change | quf.7 |
+| G7 | N≥2, one independent host by D5 and R2, K=2, R1 evidence, resolver-set change only after a fresh K=2 read of the current set | quf.7 |
 | G8 | Restored wallet does not write from a stale tip | quf.7 |
 | G9 | J1 works; remote-origin refused; no J5 | quf.2, quf.8 |
 | G10 | No passkey, session, or OP action writes or authorizes a native record | quf.6, quf.8 |
-| G11 | Documents say C4, no recovery journey, and what did not ship, including the R1 limit | quf.9 |
+| G11 | Documents say C4, no recovery journey, and what did not ship, including that N=2 withholding blocks relocation | quf.9 |
 | G12 | Evidence package reviewed by a reader who did not write it | quf.9 |
 | G13 | A human releases, as a separate action | Human |
 
@@ -322,15 +340,18 @@ the Fable draft's recommended option.
 
 **R1. Withheld-operator read.** ADR-007's floor stays N=2, K=2.
 Withholding the operator at the floor leaves one reply, so that read
-cannot both withhold the operator and meet K=2. Evidence is two runs.
-With three declared hosts, two independent, the operator is withheld
-and the read reaches the head at K=2. With two declared hosts,
-withholding either refuses; the remaining chain is reported as below
-threshold even when it verifies. Release documents state the limit: at
-the floor the operator can deny consequential reads until the person
-changes the resolver set, and cannot forge or rewind. Raising the
-floor to N≥3 would amend ADR-007. Counting one reply is K=1 and is
-rejected.
+cannot both withhold the operator and meet K=2. Evidence of a read
+that still reaches the head is three declared hosts, two independent,
+operator withheld. With two declared hosts, withholding either
+refuses; the remaining chain is reported as below threshold even when
+it verifies. The operator cannot forge or rewind. The operator can
+deny every consequential read, including resolver relocation, for as
+long as the withhold lasts. Relocation is not the remedy for that
+outage. It is available only while the currently declared set can
+still supply a fresh K=2 (section D5). Raising the floor to N≥3 would
+amend ADR-007. Counting one reply is K=1 and is rejected. An escape
+that lets one host plus a control signature relocate during the
+outage would be a new ADR-007 exception and is not taken.
 
 **R2. Who runs the independent host.** A party whose administrators
 are not the operator's, or the identity's owner, on infrastructure the
@@ -341,9 +362,14 @@ outside this campaign, or on the owner, running a host. A same-people
 exception is an ADR-007 amendment and is not taken. Published software
 with no running host is not enough.
 
-**R3. Resolver-set change.** quf.7 shows a control-signed document
-update and a reader that follows the new set. No UI. This is the
-remedy for the R1 floor limit, so it is part of G7.
+**R3. Resolver-set change.** quf.7 shows it at the record level, with
+no UI, under the D5 precondition. It is part of G7. It is not an
+outage remedy. Evidence is the three runs in section 4: refusal at
+N=2 while one declared host withholds and no record is signed;
+success while the existing set still supplies a fresh K=2; and, only
+for an identity that already declared three hosts, success with the
+operator withheld and two independent hosts answering. A reader that
+follows the new head uses the new set.
 
 **B1. Device-key backend.** Prefer a non-exportable hardware P-256 key
 where the platform has one; otherwise an Ed25519 seed in the OS

@@ -43,7 +43,7 @@ The released wallet SHALL NOT originate `control.next`. It SHALL copy an existin
 
 ### Requirement: Resolver diversity is a runnable independent host
 
-A released native identity SHALL declare at least two resolver hosts, and a consequential read SHALL require two valid replies (K=2). At least one declared host SHALL be independent: another party, or the identity's owner, runs it on infrastructure the operator does not administer; the wallet publishes to it directly; readers reach it without passing through the operator. A second table, replica, backup, export, or same-administrator process SHALL NOT count. At N=2, withholding either host SHALL refuse the consequential read. Evidence that a read still reaches the head with the operator withheld SHALL use three declared hosts, two independent. Two valid forked replies SHALL fail closed with evidence kept and no winner. Changing the declared set SHALL be a control-signed document update that readers follow, with no resolver-management UI required for the evidence.
+A released native identity SHALL declare at least two resolver hosts, and a consequential read SHALL require two valid replies (K=2). At least one declared host SHALL be independent: another party, or the identity's owner, runs it on infrastructure the operator does not administer; the wallet publishes to it directly; readers reach it without passing through the operator. A second table, replica, backup, export, or same-administrator process SHALL NOT count. At N=2, withholding either host SHALL refuse the consequential read. Evidence that a read still reaches the head with the operator withheld SHALL use three declared hosts, two independent. Two valid forked replies SHALL fail closed with evidence kept and no winner. Changing the declared set SHALL be a control-signed document update that readers follow, with no resolver-management UI required for the evidence. Before that record is signed, the wallet SHALL obtain a fresh K=2 read from the resolver set the accepted head already declares. A proposed replacement host SHALL NOT count as a reply. A head already held, and a backup, SHALL NOT stand in for the missing reply. At N=2, one declared host withholding SHALL block relocation as well as every other consequential write. Relocation during that withhold is not available, including indefinitely. Relocation while the current set can still supply K=2 is the supported path.
 
 #### Scenario: Three hosts still answer when the operator is withheld
 
@@ -57,6 +57,22 @@ A released native identity SHALL declare at least two resolver hosts, and a cons
 - WHEN either host does not answer
 - THEN the consequential read is refused, nothing is written, and the head is not rewound
 - AND the remaining reply is reported as below threshold even if it verifies
+
+#### Scenario: Relocation while one floor host withholds is refused
+
+- GIVEN a native identity whose accepted document declares exactly two hosts
+- AND one of those hosts does not answer
+- WHEN the holder attempts to replace the silent host
+- THEN the wallet signs no record
+- AND the declared set is unchanged
+
+#### Scenario: Relocation uses a fresh read of the current set
+
+- GIVEN a native identity whose two declared hosts both return the current chain
+- WHEN the holder replaces one host with a new independent host
+- THEN the wallet signs that change only after a fresh K=2 read of the two hosts already declared
+- AND a reader that accepts the new head uses the new set
+- AND the new host was not a vote in that read
 
 #### Scenario: A backup is not a host
 
