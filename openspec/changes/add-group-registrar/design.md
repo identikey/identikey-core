@@ -219,7 +219,9 @@ time; a deleted row never comes back, and only a fresh submission makes
 a new one, with a fresh `stored_at` and only its own signatures.
 
 **Races with the prune**, each serialized by the group's turn. Prune
-first: a later signature request is `unknown-proposal`, durably; a later
+first: a later signature request is `unknown-proposal`, and stays so
+until a valid submission stores the proposal again or a settled founding
+delivery makes the settled view; a later
 resubmission stores a fresh proposal; a later settled founding delivery
 is placed as for a registrar that held nothing for the XID. Request
 first: a merge commits and the prune, re-reading under the turn, deletes
@@ -230,11 +232,14 @@ the prune never touches.
 
 The cost. When the pool is full, a new founding proposal is refused
 `limit` and the pool stays full until the operator prunes or proposals
-settle. No traffic frees room.
+settle. No request triggers a cleanup of stale founding proposals; a
+settled founding delivery frees room only by settling its own.
 
-**Retention in the service document.** The profile's `Service` map
-(2.3) has no field for retention, and the map is closed, so `GET
-R/service` says nothing about it. The operator states it ("no sooner
+**Retention in the service document.** Profile 2.1 makes response
+maps, `Service` among them, open: a client ignores keys it does not
+know. Profile 2.3 defines no retention field, and this registrar sends
+no retention extension, so `GET R/service` says nothing about it. The
+operator states it ("no sooner
 than 30 days, by the operator's maintenance") in this capability's
 limits table and in the operator notes (`CLAUDE.md`).
 
@@ -410,8 +415,8 @@ On the delivery route it is not called. 5.8 keeps its order: decode, a
 held entry, the parent, the check. In the check, `check_entry` returns
 `Checked::Unreadable` for an entry that passes §15 checks 1 to 3, which
 then needs check 4, or the §15 check that fails. An unreadable founding
-entry is `entry-rejected` with `mechanism-unknown` from
-`check_founding`, since a founding entry is never a checked unreadable
+entry is `entry-rejected` with `founding-unreadable` (an unknown kind)
+or `mechanism-unknown` from `check_founding`, since a founding entry is never a checked unreadable
 entry.
 
 On the settled-delivery route the question does not arise: an
@@ -545,8 +550,94 @@ request path.
 |---|---|---|
 | 1 | A request that deletes its own target cannot both refuse and keep the drop; a held proposal's answer must not depend on a clock | "No request drops a founding proposal": no request deletes or judges age; delta "Each request is all or nothing" and scenario "Old founding proposal on the request path" |
 | 2 | The sweep's clock must be read after each target's lock | The sweep is gone. "The prune": one transaction per target, clock read after its try-lock, row re-read; delta "Pruning founding proposals" and scenario "Clock moved backwards between scan and lock" |
-| non-blocking | "frees room on the next founding submission" was too strong | Gone with the sweep; the cost now says no traffic frees room |
+| non-blocking | "frees room on the next founding submission" was too strong | Gone with the sweep; the cost said no traffic frees room (reworded after the fourth advise) |
 | non-blocking | Key elements: same-step reason codes may differ | "Key elements" promises step precedence only |
+
+## After the fourth advise
+
+`reviews/2026-12-02-advise-4.md` (astra-arch-review, send-back at
+`84428c0`) ruled every mechanism sound and every earlier ruling
+standing, and asked for two corrections with two wording notes. The
+orchestrator's answer is DECISION 10 on bead identikey-core-rd3
+(`steer.md`): correct both, take both notes, and check every scenario of
+the delta against the profile once before the fifth read. No mechanism
+changed.
+
+| # | Asked | Where it is answered |
+|---|---|---|
+| 1 | The resubmission race must use a submission the profile allows | Delta scenario "Prune and a resubmission race": A (the proposer) and B are held; the submission carries A's signature as held and C's. Prune first stores a fresh A and C proposal; submission first merges to A, B, and C |
+| 2 | `Service` is an open map; do not call it closed | "Retention in the service document": profile 2.1 makes it open, 2.3 names no retention field, this registrar sends no extension |
+| note | "every later one" and "durably" in the signature race | Both now end at a valid resubmission or a settled founding delivery (delta scenario "Prune and a signature merge race"; "Races with the prune") |
+| note | "No traffic frees room" | Replaced here and in the delta: no request triggers a cleanup of stale founding proposals; a settled founding delivery frees room only by settling its own |
+
+**The scenario check.** Every scenario of the delta was read against
+profile sections 2, 3, 5, 7, and 9, and against `check.rs` at protocol
+`25d17a0`, for three things: the request is one the profile allows as
+written; the answer is the one the ordered steps give for that request
+in that state; and each statement about a shape matches section 2.
+
+One reading rule covers the terse scenarios, most of which carry the
+wording of a case of profile section 11. Unless a scenario says
+otherwise, a submitted entry is valid as submitted: the group is
+founded and the entry's parent is the tip (or it is a founding entry
+under its own XID), its proposer has signed it, `keys` has one key per
+signature in wire order, and it is within the limits of group standard
+§5.4. A "valid signature" on the signature route is one that verifies,
+by a candidate key that has not signed. A test builds its fixture that
+way, so the step the scenario names is the first that can answer.
+
+What the check found and corrected:
+
+- "founding-proposal" said "signed by one of its three roster keys".
+  `check.rs` `founding` requires the proposer's signature
+  (`actor_signed`), so one roster key that is not the proposer's is
+  `actor-not-signer`, not `open`. It now says the one signer is the
+  proposer. The same kind of error as required change 1.
+- "Prune and a resubmission race": A's signature in the submission is
+  the one held (a different signature by A would be `key-signed` at
+  5.5 step 6), and C is a key of the founding roster (otherwise
+  `signature-unattributable`).
+- This design said an unreadable founding entry on the delivery route is
+  refused `mechanism-unknown`. `check_founding` gives
+  `founding-unreadable` for an unknown kind and `mechanism-unknown` for a
+  mechanism; both are named now. The delta did not carry the error.
+
+What the check confirmed, by group:
+
+- Requests. Every proposal submission that expects 201 or a merge
+  carries its proposer's signature ("proposal-open", "proposal-twice",
+  "proposal-merge", "proposal-merge-atomic", "proposal-two-at-sequence",
+  "founding-proposal", "Founding pool at its edge", "Pool full until
+  pruned", the resubmission race). The scenarios that leave it out
+  expect the refusal for it ("proposal-without-proposer",
+  "proposal-not-member") or are answered by an earlier step ("Unreadable
+  decided at step 4", "Earlier steps win over unreadable", "Bad key
+  element waits for the check"). "Candidate before size" needs an open
+  proposal near 65,536 signed bytes with a candidate key still unsigned;
+  §5.4 allows it and the first advise showed it reachable.
+- Answers. Each expected answer is the first step of 5.5, 5.7, or 5.8
+  that can answer, with the status of section 7's table: 5.5 steps 1 to
+  6 for the proposal scenarios, 5.7 steps 1 to 7 for the signature
+  scenarios (after a prune, step 2, `unknown-proposal`), 5.8 steps 1 to
+  5 for deliveries. `parent-not-tip` and `parent-unknown` carry `tip` as
+  the table says, and `parent-unknown` carries none where there is no
+  chain ("group-unknown").
+- Limits. The two count limits answer `limit` at the store step, for a
+  submission that has passed every step before it; the scenarios that
+  expect `limit` submit valid new entries, so the answer is the same
+  wherever an operator's rule is applied. Profile section 9 applies
+  rules about the caller before the request is read; a limit on new
+  proposals cannot be judged before the entry is known to be new, and
+  5.2 rule 7 and 5.6 allow it. This is the mechanism the reviews ruled
+  on and is unchanged.
+- Shapes. Requests (`Proposal`, `Signature`) are closed and an unknown
+  key is `malformed` (2.1). `Settled` and `LogBundle` are closed by the
+  group standard (§13); `Settled` has five keys. `Service`, `Error`,
+  `Placed`, the tip map of 5.3, the list of 5.6, and `ProposalView` are
+  response maps and open; this registrar sends only the keys the profile
+  names. `keys` is `[+ Key]`, so an empty array is a fault of the
+  container. `exp` is absent from a founding `ProposalView`. A bundle
+  from this registrar has no `head`.
 
 ## What the witness inherits
 

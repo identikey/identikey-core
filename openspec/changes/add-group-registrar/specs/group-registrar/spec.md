@@ -282,7 +282,7 @@ particular:
 - THEN the answer is 422 `unreadable` and nothing is stored
 
 #### Scenario: founding-proposal
-- WHEN a founding entry signed by one of its three roster keys is submitted under its XID
+- WHEN a founding entry signed only by its proposer, one of its three roster keys, is submitted under its XID
 - THEN it is stored, `open`, and the log route answers 404 `not-founded`
 
 #### Scenario: founding-wrong-xid
@@ -473,7 +473,9 @@ assumption about time.
 
 The cost is stated plainly: when the founding pool is full, a new
 founding proposal is refused 429 `limit`, and the pool stays full until
-the operator prunes or proposals settle. No traffic frees room.
+the operator prunes or proposals settle. No request triggers a cleanup
+of stale founding proposals; a settled founding delivery frees room only
+by settling its own.
 
 #### Scenario: refusal-changes-nothing
 - GIVEN any group
@@ -543,7 +545,7 @@ one carried.
 #### Scenario: Prune and a signature merge race
 - GIVEN an old unsettled founding proposal
 - WHEN the prune of its group and a request adding a valid signature to it run at the same time
-- THEN if the prune commits first, the signature request is answered 404 `unknown-proposal`, and so is every later one
+- THEN if the prune commits first, the signature request is answered 404 `unknown-proposal`, and so is every later one until a valid submission stores the proposal again or a settled founding delivery makes the settled view
 - AND if the merge commits first, the signature is merged and answered, and the prune, re-reading the row under the turn, deletes it with the merged signature
 
 #### Scenario: Prune and a settled founding delivery race
@@ -553,10 +555,10 @@ one carried.
 - AND if the delivery commits first, the founding entry is settled and its proposal row deleted with it, the prune finds no unsettled founding proposal and reports it settled or gone, and the settled view is served from then on
 
 #### Scenario: Prune and a resubmission race
-- GIVEN an old unsettled founding proposal that carries two signatures
-- WHEN the prune of its group and a submission of the same founding entry signed by a third member run at the same time
-- THEN if the prune commits first, the submission stores a new proposal first stored at that request with that one signature, which the prune, having committed, does not touch
-- AND if the submission commits first, the third signature is merged into the held proposal (three signatures, `stored_at` unchanged), and the prune, re-reading it, deletes it
+- GIVEN an old unsettled founding proposal that carries the signatures of A, its proposer, and B
+- WHEN the prune of its group and a submission of the same founding entry, carrying A's signature as held and the signature of C, another key of its roster, run at the same time, with the pool below its limit
+- THEN if the prune commits first, the submission stores a fresh proposal signed by A and C, first stored at that request, without B, which the prune, having committed, does not touch
+- AND if the submission commits first, C's signature is merged into the held proposal (A, B, and C, `stored_at` unchanged), and the prune, re-reading it under the group's turn, deletes it
 
 #### Scenario: Pool at the cap before and after a prune
 - GIVEN 1,024 held unsettled founding proposals, three of them older than 30 days and one of those three in a busy group

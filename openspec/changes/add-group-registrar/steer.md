@@ -72,3 +72,14 @@
   depends on a clock, and neither counterexample has a path. The
   `Service` map has no retention field, so `GET R/service` states
   nothing about it.
+- Fourth send-back (orchestrator), DECISION 10 on bead identikey-core-rd3,
+  after the fourth advise (`reviews/2026-12-02-advise-4.md`) accepted
+  DECISION 9 and ruled every mechanism sound: fourth send-back was two
+  authoring errors, neither a repeat; correct both, take the two notes,
+  re-check every scenario against the profile, fifth read by the same
+  reader limited to the diff. The two errors: a scenario whose
+  resubmission lacked the proposer's signature, and a sentence calling
+  the `Service` map closed when profile 2.1 says response maps are open.
+  Why: nothing is contested any more, and stopping for the human would
+  hold three downstream nodes for a fixture and a sentence. The result
+  of the re-check is in `design.md`, "After the fourth advise".
