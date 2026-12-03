@@ -80,7 +80,9 @@ changed in this change's text because of it:
   retired evidence does not count.
 
 The record of G1, G2, H1, M1, and M2 above is left as it was written.
-F6 below has the detail. A fresh advise is owed on the revised text.
+F6 below has the detail. The revised text was accepted on 2026-11-29
+(`reviews/2026-11-29-advise-8.md`) and the user activated the change on
+2026-12-02.
 
 The user's decisions behind the standard are in identikey-protocol
 `openspec/changes/archive/2026-11-27-add-governed-groups/steer.md`. The

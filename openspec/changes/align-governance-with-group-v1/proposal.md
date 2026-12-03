@@ -1,6 +1,6 @@
 # align-governance-with-group-v1
 
-> **PENDING**
+> **ACTIVE BUILD**
 
 **Rigor:** architecture
 
@@ -24,15 +24,15 @@ accepted contract. Revised 2026-11-28 after the advise send-back
 at `1dec1d3`. Revised 2026-11-29 for the standard's key-retirement rule
 at `9a82bc3`, `f069aac`, and `0e3e662`, and accepted there on 2026-11-29
 (`reviews/2026-11-29-advise-5.md`, core `4a23d9a`). The standard then gained the third part
-of the second check. That accept does not cover the text as revised for it, so a fresh
-advise is owed.
-Authority: none. The user's decisions are in the
-protocol change's `steer.md`, and the decision of 2026-11-29 on key
-retirement is in identikey-protocol
-`openspec/changes/add-group-verifier/steer.md`. They decided the
-standard. They did not
-activate this change. It alters living commitments, so it stays PENDING
-until the user has read it.
+of the second check and then the fourth, and the text as revised for both
+was accepted on 2026-11-29 (`reviews/2026-11-29-advise-8.md`, core
+`cffad7b`, adopting the standard at `2f89c00`).
+
+Activated 2026-12-02 by the user ("I finished reading. Excellent work.
+Let's activate."), after the user answered D1 to D6 (`steer.md`) and read
+the change. The grant covers the fold of this delta into the living
+contract and the amendment of ADR-013 in `docs/ARCHITECTURE.md`. It covers
+no code: this change builds nothing.
 
 ## Why
 

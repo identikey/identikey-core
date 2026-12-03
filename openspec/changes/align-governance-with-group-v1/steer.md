@@ -53,9 +53,10 @@ user". This file records the answers.
   following from the retirement decision, the user confirmed it as
   carried out ("amend"). In the same answer the user confirmed the
   stored tip on the standard (ruling A2 in identikey-protocol's
-  `add-group-verifier`, folded there at `884c600`). The user has not
-  yet said they have read the revised core text, so the change stays
-  PENDING.
+  `add-group-verifier`, folded there at `884c600`).
+- Activation, user, 2026-12-02: "I finished reading. Excellent work.
+  Let's activate." The user has read the change as accepted at
+  `cffad7b`. The banner is ACTIVE BUILD from this date.
 
 ## Not decided
 
