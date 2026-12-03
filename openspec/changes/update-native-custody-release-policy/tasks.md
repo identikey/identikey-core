@@ -4,7 +4,7 @@
 - [x] ASK/architecture R1: Reconcile D5, R1, R3 and G7 with ADR-007 decision 4: name the currently accepted resolver set as the source of the fresh K=2 read required before a resolver-set change; do not count a proposed replacement host or cached head to bypass that requirement.
 - [x] ASK/architecture R1: State that at N=2 operator withholding blocks resolver relocation as well as other consequential operations; remove the promise of relocation as an available outage remedy, and describe proactive relocation while the existing threshold is available. Carry that limit into the spec delta, staged ADR text and quf.9 release-document obligation. Any different escape must be an explicit reviewed ADR change.
 - [x] ASK/architecture R1: Extend quf.7/G7 evidence with an N=2 relocation attempt while one declared host withholds (refusal, no record signed), and successful relocation with a fresh threshold from the existing set. If claiming relocation with the operator withheld, demonstrate it from an already-declared three-host set with two available independent hosts.
-- [ ] Fresh advise after preparation
+- [x] Fresh advise after preparation (astra-arch-review, reviews/2026-12-03-r2-advise.md, accept)
 
 ## Handoffs (not this change's checkboxes)
 
