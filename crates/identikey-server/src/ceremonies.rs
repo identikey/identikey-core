@@ -638,6 +638,87 @@ mod tests {
         );
     }
 
+    /// The group approval ceremony sets the assertion challenge to a digest it
+    /// derived. This pins where webauthn-rs keeps that challenge.
+    #[test]
+    fn group_approval_assertion_signs_the_derived_challenge() {
+        use webauthn_authenticator_rs::{prelude::WebauthnAuthenticator, softpasskey::SoftPasskey};
+        use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse};
+
+        let hub = CeremonyHub::new(&WebAuthnConfig {
+            rp_id: "auth.identikey.me".into(),
+            expected_origins: vec!["https://auth.identikey.me".into()],
+        })
+        .unwrap();
+        let origin = url::Url::parse("https://auth.identikey.me").unwrap();
+        let mut authenticator = WebauthnAuthenticator::new(SoftPasskey::new(true));
+        let (ccr, reg) = hub
+            .verifier()
+            .start_passkey_registration(Uuid::new_v4(), "a", "a", None)
+            .unwrap();
+        let mut options = client_public_key(&ccr).unwrap();
+        options["authenticatorSelection"]["residentKey"] = "discouraged".into();
+        options["authenticatorSelection"]["requireResidentKey"] = false.into();
+        let registered = authenticator
+            .do_registration(
+                origin.clone(),
+                CreationChallengeResponse {
+                    public_key: serde_json::from_value(options).unwrap(),
+                },
+            )
+            .unwrap();
+        let passkey = hub
+            .verifier()
+            .finish_passkey_registration(&registered, &reg)
+            .unwrap();
+
+        let derived = [0x5a_u8; 32];
+        let (rcr, library_state) = hub
+            .verifier()
+            .start_passkey_authentication(std::slice::from_ref(&passkey))
+            .unwrap();
+        let library_challenge =
+            identikey_keys::authentication_state_challenge(&library_state).unwrap();
+        assert_ne!(library_challenge, derived);
+        let bound =
+            identikey_keys::authentication_state_with_challenge(library_state.clone(), &derived)
+                .unwrap();
+        assert_eq!(
+            identikey_keys::authentication_state_challenge(&bound).unwrap(),
+            derived
+        );
+        let mut public_key = client_public_key(&rcr).unwrap();
+        public_key["challenge"] = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(derived)
+            .into();
+        let assertion = authenticator
+            .do_authentication(
+                origin,
+                RequestChallengeResponse {
+                    public_key: serde_json::from_value(public_key).unwrap(),
+                    mediation: None,
+                },
+            )
+            .unwrap();
+        // The assertion's signed client data names the derived challenge.
+        let client_data: serde_json::Value =
+            serde_json::from_slice(assertion.response.client_data_json.as_ref()).unwrap();
+        assert_eq!(
+            webauthn_challenge(&client_data).unwrap(),
+            derived,
+            "the authenticator signed the derived challenge"
+        );
+        hub.verifier()
+            .finish_passkey_authentication(&assertion, &bound)
+            .expect("the bound state accepts the assertion over the derived challenge");
+        assert!(
+            hub.verifier()
+                .finish_passkey_authentication(&assertion, &library_state)
+                .is_err(),
+            "the library's own challenge does not accept it"
+        );
+    }
+
     #[test]
     fn passkey_legibility_malformed_attestation_metadata_is_absent() {
         assert_eq!(

@@ -163,6 +163,58 @@ pub fn authentication_state_for_assertion(
     serde_json::from_value(value)
 }
 
+/// Replace the challenge of a serialized assertion state with `challenge`,
+/// so the assertion signs bytes the caller derived (a consent transcript
+/// digest) instead of the library's random value.
+///
+/// Fails when the serialized state has no `/ast/challenge` text field: a
+/// library upgrade that moves the field must stop the ceremony, not leave an
+/// unbound challenge in place.
+pub fn authentication_state_with_challenge(
+    state: webauthn_rs::prelude::PasskeyAuthentication,
+    challenge: &[u8; 32],
+) -> Result<webauthn_rs::prelude::PasskeyAuthentication, serde_json::Error> {
+    use base64::Engine as _;
+    let mut value = serde_json::to_value(state)?;
+    let field = value
+        .pointer_mut("/ast/challenge")
+        .filter(|field| field.is_string())
+        .ok_or_else(|| {
+            <serde_json::Error as serde::de::Error>::custom("missing authentication challenge")
+        })?;
+    *field = serde_json::Value::String(
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(challenge),
+    );
+    let state: webauthn_rs::prelude::PasskeyAuthentication = serde_json::from_value(value)?;
+    // Read it back: the write is trusted only when the state now says so.
+    if authentication_state_challenge(&state)? != challenge {
+        return Err(<serde_json::Error as serde::de::Error>::custom(
+            "authentication challenge was not replaced",
+        ));
+    }
+    Ok(state)
+}
+
+/// The challenge a serialized assertion state will accept.
+pub fn authentication_state_challenge(
+    state: &webauthn_rs::prelude::PasskeyAuthentication,
+) -> Result<Vec<u8>, serde_json::Error> {
+    use base64::Engine as _;
+    let value = serde_json::to_value(state)?;
+    let text = value
+        .pointer("/ast/challenge")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            <serde_json::Error as serde::de::Error>::custom("missing authentication challenge")
+        })?;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(text)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(text))
+        .map_err(|_| {
+            <serde_json::Error as serde::de::Error>::custom("authentication challenge encoding")
+        })
+}
+
 fn clear_credential_counter(
     value: &mut serde_json::Value,
     path: &str,
