@@ -478,3 +478,13 @@ is public. Backup ownership proofs are future work. Assertion of an
 unknown credential still inserts no account. Elect-key export at
 signup is not this surface. Blobs sealed before `35aee29` are Schnorr
 and fail closed on the responder; remint via signup.
+
+Shapes (the stage before `intend`; Intention plugin skill `shape`) live
+in `docs/shapes/`. A shape is an architecture conversation written down:
+a trust or ownership map, a journey matrix, and every statement marked
+Decided, Direction, or Open. It chooses among journeys; OpenSpec changes
+pin each one. `docs/shapes/sign-in.md` (2026-12-03) covers sign-in across
+the hosted OP, the native app, and passkeys: the passkey is the root of
+browser sessions and never of the identity, and there is no pairing-code
+journey for a remote browser. Build one of its Direction rows with
+`intend --extract-from docs/shapes/sign-in.md`.

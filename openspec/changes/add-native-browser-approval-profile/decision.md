@@ -16,7 +16,7 @@ Duke's reasons: a journey an attacker can talk a person through is not
 shipped behind a warning, and typing a code is acceptable only for
 introducing one of our apps to another. This reverses the steer below
 on remote scope. Record and journey matrix:
-`docs/sign-in-architecture.md`. The contract has not yet been revised
+`docs/shapes/sign-in.md`. The contract has not yet been revised
 to match; that is the resumable work in `tasks.md`, followed by one
 fresh independent read. Whether `mode` stays in the transcript for a
 later mechanism is for that revision and its review.

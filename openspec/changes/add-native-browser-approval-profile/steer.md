@@ -13,7 +13,7 @@
 
 ## Open (human)
 
-- ANSWERED 2026-12-03 (Duke): D1 is option D, with B as separate later work. No pairing-code remote journey, opt-in or otherwise. Complete this profile for the same-computer journey. Remote sign-in moves to passkeys as sign-in-only operational keys under a new intention. See `decision.md` D1 and `docs/sign-in-architecture.md`. The contract is not yet revised to match. The original ask follows.
+- ANSWERED 2026-12-03 (Duke): D1 is option D, with B as separate later work. No pairing-code remote journey, opt-in or otherwise. Complete this profile for the same-computer journey. Remote sign-in moves to passkeys as sign-in-only operational keys under a new intention. See `decision.md` D1 and `docs/shapes/sign-in.md`. The contract is not yet revised to match. The original ask follows.
 - ASK (superseded): D1 remote relay-risk policy. User has been asked whether to ship app-originated remote pairing opt-in with RELAY-6 explicitly accepted, or require a stronger mechanism. No answer yet. Recommend opt-in, not on by default. Same-computer scope alone is not a substitute for selected remote scope.
 
 ## Next

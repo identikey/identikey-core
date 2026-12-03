@@ -1,9 +1,11 @@
 # Sign-in architecture: the app, the passkey, and the hosted OP
 
-**Status:** Architecture note, 2026-12-03. Written from a discussion between
-Duke and Fable 5.2. It sits above the OpenSpec changes: it chooses among
+**Status:** Shape, live. 2026-12-03. Written from a discussion between Duke
+and Fable 5.2. It sits above the OpenSpec changes: it chooses among
 journeys, and the changes pin the contract of each one. It is not a wire
-specification and it does not claim that anything here has shipped.
+specification and it does not claim that anything here has shipped. A shape
+is the stage before `intend` (Intention plugin, `shape`); build a Direction
+row with `intend --extract-from docs/shapes/sign-in.md`.
 
 Each statement below is one of three kinds, and is marked:
 
@@ -12,8 +14,8 @@ Each statement below is one of three kinds, and is marked:
   review before anything is built.
 - **Open** — not designed.
 
-Companions: [`custody-ladder.md`](./custody-ladder.md) (rungs and access
-levels), [`native-self-custody.md`](./native-self-custody.md) (identity
+Companions: [`custody-ladder.md`](../custody-ladder.md) (rungs and access
+levels), [`native-self-custody.md`](../native-self-custody.md) (identity
 history and the first native slice), and the changes
 `add-native-identity-authority` (quf.1) and
 `add-native-browser-approval-profile` (quf.2).
@@ -281,7 +283,7 @@ register as a system passkey provider, the way password managers do.
 
 The spike must settle, per platform: whether a Tauri app can ship the
 provider, what entitlement or packaging it needs, and whether a third-party
-provider can be the phone side of J4. Until it does, nothing in this note
+provider can be the phone side of J4. Until it does, nothing in this shape
 depends on our app being the provider. J2 to J4 work with any passkey.
 
 ## 8. Open
@@ -323,19 +325,22 @@ depends on our app being the provider. J2 to J4 work with any passkey.
   browser. The profile is completed for the same-computer journey. This
   reverses the 2026-12-03 steer that put remote-browser approval in the
   first release; `native-self-custody.md` still records that steer and
-  should be read with this note. Whether the transcript keeps a `mode`
+  should be read with this shape. Whether the transcript keeps a `mode`
   field for a later remote mechanism is the quf.2 builder's call under
   review.
 - **A new intention** covers J2 to J4: passkeys as sign-in keys on a native
   identity, the admission ceremony, and the provider spike. It touches
   quf.1 only by registering a new operational kind (open item 3).
-- **quf.1** needs no change for this note.
-- **Not started by this note:** J6, J7, J8, the mobile app, the extension.
+- **quf.1** needs no change for this shape.
+- **Not started by this shape:** J6, J7, J8, the mobile app, the extension.
 
-## 10. How to use this note
+## 10. How to use this shape
 
 Change the journey matrix first when a journey is added, dropped, or moved
 between "first release", "direction", and "open". Record the decision in
 `ARCHITECTURE.md` as an ADR when it is made. Then open or amend the OpenSpec
 change that pins that one journey's bytes, scenarios, and tests. A sequence
-diagram is added here only for a journey the matrix has selected.
+diagram is added here only for a journey the matrix has selected. The shape
+is live while it has Direction or Open rows. When every row has shipped,
+been dropped, or been recorded as an ADR, its status becomes absorbed and
+the file stays.
