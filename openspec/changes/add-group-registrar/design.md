@@ -33,7 +33,8 @@ A new library crate, `crates/identikey-groups`.
 The witness adds `witness` beside `registrar`, with its own tables and
 its own router, and mounts at its own base path. Nothing in `registrar`
 moves when it does. The crate depends on `identikey-group`, `sqlx`,
-`axum`, `dcbor`, and `bs58`. It does not depend on `identikey-keys`.
+`axum`, `dcbor`, and `bs58`. It does not depend on `identikey-keys`,
+except as a dev-dependency, for the migrator its tests use.
 
 Why not `identikey-keys`: that crate is managed custody (C2), and
 ADR-012 already keeps it a replica for keyspaces. A group log is not
@@ -43,11 +44,14 @@ nothing to do with accounts. Why not inside `identikey-server`: its
 add another thousand. The server's part is a flag and one `merge`.
 
 The migration does live in `crates/identikey-keys/migrations`, because
-that directory is the one migrator the server runs at boot
-(`KeysStore::migrate`) and the one `#[sqlx::test]` applies. A second
+that directory feeds the one migrator the server runs at boot,
+`identikey_keys::MIGRATOR` (through `KeysStore::migrate`). A second
 migrations directory would share the `_sqlx_migrations` table and
-collide on version numbers. Tests in `identikey-groups` name that
-directory with `#[sqlx::test(migrations = "../identikey-keys/migrations")]`.
+collide on version numbers. `MIGRATOR` is that directory plus one
+inline migration, version 10 (the password credential), so the
+directory listing is not the whole history. Tests in `identikey-groups`
+use `#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]`, as the
+server's tests do, so they run exactly what production runs.
 
 ## Mount
 
@@ -104,7 +108,7 @@ CREATE TABLE group_registrar_proposals (
     keys        bytea NOT NULL,          -- dCBOR array of Key, wire order
     approved    boolean NOT NULL,        -- check against the tip at store time
     exp         bigint,                  -- NULL for founding; saturated at i64::MAX
-    created_at  timestamptz NOT NULL DEFAULT now(),
+    stored_at   bigint NOT NULL,         -- registrar clock, Unix seconds, first stored
     PRIMARY KEY (xid, entry_hash),
     CHECK ((seq = 0) = (parent IS NULL)),
     CHECK ((seq = 0) = (exp IS NULL))
@@ -112,7 +116,7 @@ CREATE TABLE group_registrar_proposals (
 CREATE INDEX group_registrar_proposals_parent
     ON group_registrar_proposals (xid, parent);
 CREATE INDEX group_registrar_proposals_founding
-    ON group_registrar_proposals (created_at) WHERE parent IS NULL;
+    ON group_registrar_proposals (stored_at) WHERE parent IS NULL;
 ```
 
 - One row per settled entry or checked unreadable entry. `in_chain`
@@ -135,19 +139,61 @@ CREATE INDEX group_registrar_proposals_founding
   second row to update. `approved` is the stored result of the check at
   store time, which stays true while the parent is the tip because the
   check reads no clock.
-- Migration `0010_group_registrar.sql`. Another session may take 0010
-  first; the number is checked again before commit.
+- `stored_at` is the registrar's own clock, not `now()` of the
+  database, so the 30-day drop of a founding proposal is decided by the
+  same clock as every other expiry and a test can move it.
+- Migration `0011_group_registrar.sql`. Version 10 is the inline
+  password migration of `MIGRATOR` (above), so 0010 is taken although no
+  file has that number. Another session may take 0011 first; the number
+  is checked against both the directory and `MIGRATOR` before commit.
 
 ## One at a time
 
-Every request that can write takes `pg_advisory_xact_lock(class, id)`
-for its XID inside its transaction, before it reads anything, where
-`class` is a constant for the registrar and `id` is the first four bytes
-of the XID. Two groups whose ids collide wait for each other and nothing
-else. The witness takes the same lock with its own `class`, so the two
-roles never wait on each other. Reads run in one `REPEATABLE READ, READ
-ONLY` transaction, so a bundle, a list, or a view is one state of the
-group.
+**The group's turn.** Every request that can write opens a `READ
+COMMITTED` transaction and takes `pg_advisory_xact_lock(class, id)` for
+its XID before it reads anything, where `class` is a constant for the
+registrar and `id` is the first four bytes of the XID. Every statement
+after the lock sees what the previous holder committed. Two groups whose
+ids collide wait for each other and nothing else. The witness takes the
+same kind of lock with its own `class`, so the two roles never wait on
+each other.
+
+**The founding pool's turn.** A request that is about to store a *new*
+founding proposal (not a merge into one it holds) also takes
+`pg_advisory_xact_lock(class, POOL)`, a second id reserved for the pool,
+after it holds its group's turn. Under it, it counts the founding
+proposals that are not settled and not dropped, and stores or refuses
+`limit`. Lock order is always group, then pool. Nothing that holds the
+pool's turn waits for a group's turn, so the order cannot cycle. Every
+increase of the count happens under the pool's turn, so two founding
+submissions of different XIDs cannot both see room for one. The count
+can only fall outside the pool's turn (a founding delivery settles one,
+time drops one), so a concurrent fall can make a submission refuse when
+it need not have, and never makes one admit past the limit.
+
+**Dropping.** A founding proposal is dropped when `stored_at` plus 30
+days is at or before the registrar's clock and the registrar holds no
+settled entry with its hash. Dropping is a rule every query applies, not
+a deletion: every route answers as if the row were absent, and the count
+leaves it out. So whether a dropped row is still in the table changes no
+answer, and no request has to touch another group to keep an answer
+right. Rows are removed in two places, each under the right turn:
+
+- A request that holds a group's turn deletes that group's dropped
+  founding proposal before it reads the group. A founding submission
+  for that XID then stores a fresh row with a fresh `stored_at`.
+- A founding submission that holds the pool's turn removes up to 16
+  dropped founding proposals of other groups. For each it takes that
+  group's turn with `pg_try_advisory_xact_lock` and skips the row if the
+  group is busy. A try never waits, so the lock order holds.
+
+All of it is inside the request's transaction, so a refused submission
+rolls its deletions back with everything else. Since dropped rows answer
+nothing, a rolled-back deletion changes no answer either.
+
+**Reads.** A read runs in one `REPEATABLE READ, READ ONLY` transaction,
+so a bundle, a list, or a view is one state of the group. A writer never
+reads inside such a snapshot.
 
 ## State at a parent
 
@@ -180,7 +226,8 @@ it, since every client verifies for itself.
 | Step | Call |
 |---|---|
 | Decode a signed entry (§14 step 1) | `Entry::decode` |
-| Unreadable first (5.5 step 4) | `why_unreadable(&entry)` (F1) |
+| Unreadable, at 5.5 step 4 before the rest of the check | `why_unreadable(&entry)` (F1) |
+| A key element, when the check is reached | `Key::from_cbor`; see "Key elements" below |
 | Founding XID (5.5 and 5.8 step 1) | `entry::xid(&entry.entry_bytes)` against the path |
 | Check a founding entry | `check_founding(xid, op, keys)` |
 | Check an entry after it | `check_entry(xid, &state, &parent_hash, op, keys)` |
@@ -188,7 +235,7 @@ it, since every client verifies for itself.
 | Settlement record (§9) | `settle::settles(xid, prior, &applied, &receipt)` |
 | §15 check 4 | `receipt.by == Witness && settle::receipt_verifies(&prior.policy.witness, xid, seq, &hash, &receipt)`, the verifier's own test |
 | Signature over `sign_digest` (5.7 step 6) | `key.v1()` and `key::verify_strict(&vk, &entry.sign_digest, &sig)` |
-| Candidate key (5.7 step 6) | the check of the entry with the signature added reports `signature-unattributable` |
+| Candidate key (5.7 step 6) | the candidate probe below: the check of the stored content with only the new signature attached |
 | Wire order of a merged entry | sort by `entry::assertion_digest`, then `entry::signed_entry_bytes` |
 | Bundle bytes | `Bundle { entries, rival, head: None }.to_bytes()` |
 
@@ -201,11 +248,61 @@ reads `Settled` only inside a bundle, crate-private, so `wire` reads the
 five-key closed map itself, and hands `op`, the keys, and the receipt to
 the verifier.
 
-A `keys` element, or a `Signature`'s `key`, that `Key::from_cbor`
-refuses is refused `entry-rejected` with the verifier's key reason. The
-map around it is the right shape, and the group standard treats a key
-that is not a `Key` as a fault of the entry that carries it (§13). An
-empty `keys` array is `malformed` (the shapes say `[+ Key]`).
+### Key elements
+
+`wire` reads a `Proposal` and a `Settled` as the verifier reads a
+bundle's `Settled` (§13, `bundle.rs` `RawSettled`): `keys` must be a
+non-empty array, or the request is `malformed`, and its elements are kept
+as raw CBOR. A `Signature`'s `key` is kept raw the same way. No element
+is read as a `Key` until the route reaches the step that checks the
+entry (5.5 step 4 after `why_unreadable`, 5.8 step 4) or the signature
+(5.7 steps 5 and 6). So a bad element changes no answer of decode, the
+settled lookup, a held entry, the parent, or expiry.
+
+When the check is reached and an element is not a `Key`, the registrar
+does what the verifier does for a bundle (`verify.rs` `key_fault`), with
+public calls only: it runs `check_founding` or `check_entry` on the entry
+with no keys. If that fails with anything but `signature-key-count`, the
+entry has a fault of steps 1 to 3 (or a limit of step 4 that comes
+before the signatures), and that reason is the answer. Otherwise the
+answer is the element's own `Key::from_cbor` reason. Both are
+`entry-rejected`.
+
+On the signature route, step 5 compares the raw `key` with the stored
+keys by encoding: a stored key is a valid `Key` in its one encoding, so
+an element that is not a valid `Key` matches none. Step 6 then reads it
+with `Key::from_cbor` and refuses with that reason before verifying.
+
+### The candidate probe (5.7 step 6)
+
+Step 6 must say `signature-unattributable` for a key that is not a
+candidate key of the entry, before step 7 checks the entry with every
+signature. Checking the augmented entry instead would let a later fault
+answer first: an open proposal near 65,536 signed bytes, given one more
+signature, fails `Entry::decode` with `entry-too-large` whatever the key.
+
+So step 6, after it has verified `sig` under `key` over `sign_digest`
+itself, builds a probe: the stored entry's bytes with only the new
+signature attached (`entry::signed_entry_bytes(&entry_bytes, &[sig])`),
+and `[key]` as its keys. It is never longer than the stored entry, which
+has at least the proposer's signature. It runs `check_founding` or
+`check_entry` on the probe against the state at the tip. The stored
+content has already passed steps 1 to 3 and the limits of step 4 that
+come before the signatures, and one signature cannot break a count
+limit, so the first fault the verifier can find in the probe is in its
+signature rules (§4.4, `check.rs` `signatures`), where a key that is
+neither old nor added is `signature-unattributable`. That answer, and
+only that one, is step 6's refusal. Any other result, including the
+probe's `actor-not-signer` (the new key is not the proposer's), means
+the key is a candidate, and step 7 checks the real merged entry.
+
+This asks the verifier, with the entry's own content, which keys it
+accepts. It repeats no candidate-key rule. It does depend on the
+verifier testing attribution before it tests that the proposer signed;
+`check.rs` does, in both `founding` and `successor`, and the test
+"Candidate before size" would fail if that changed. A public helper in
+`identikey-group` (say, the candidate keys of an entry against a state)
+would remove the dependence; it is not needed now and is not owed here.
 
 ## F1, unreadable first: one gap in the verifier's public surface
 
@@ -249,17 +346,24 @@ and, for a `group.policy` or founding body, exactly the three lookups of
 body is `None` and is left to the full check. The protocol's tests show
 it agrees with every unreadable slot of the group standard's vectors and
 says unreadable for an unreadable entry that the full check rejects for
-§15 check 3. The registrar calls it right after decode, before the parent
-and before the check:
+§15 check 3.
 
-- after the founding entry: `Some(_)` is `unreadable` on the proposal
-  route (5.5 step 4). On the delivery route it is not an answer by
-  itself: the entry goes to `check_entry`, which returns
-  `Checked::Unreadable` or the §15 check that fails (5.8 step 4).
-- the founding entry: `Some(_)` is `unreadable` on the proposal route.
-  On the delivery route, `check_founding` reports `mechanism-unknown`
-  and the answer is `entry-rejected` with it, since a founding entry is
-  never a checked unreadable entry.
+Where it is called (after the first advise, required change 1). On the
+proposal route it is called at step 4 of 5.5 and not before: decode and
+the founding XID check (step 1), the settled lookup (step 2), and the
+parent (step 3) answer first, whatever the entry's kind. At step 4 it is
+the first thing done, before any key element is read and before the
+check, so `Some(_)` is `unreadable` whatever else is wrong with the
+entry. That holds for the founding entry too, whose unreadable body the
+group standard rejects with its group.
+
+On the delivery route it is not called. 5.8 keeps its order: decode, a
+held entry, the parent, the check. In the check, `check_entry` returns
+`Checked::Unreadable` for an entry that passes §15 checks 1 to 3, which
+then needs check 4, or the §15 check that fails. An unreadable founding
+entry is `entry-rejected` with `mechanism-unknown` from
+`check_founding`, since a founding entry is never a checked unreadable
+entry.
 
 On the settled-delivery route the question does not arise: an
 unreadable entry that fails a §15 check there is `entry-rejected` with
@@ -271,8 +375,8 @@ that reason (5.8 step 4), which is what `check_entry` returns.
 |---|---|---|
 | Request body | 131,072 bytes | The profile's floor (2.1): the largest signed entry with its keys. A longer body is `limit` before it is decoded. |
 | Live proposals at a tip | 64 | Bounds the list, which has no paging (5.6). A merge into a held proposal is not limited, so a limit never stops a signature. |
-| Unsettled founding proposals, all groups | 1,024 | Founding takes nothing but its own keys (section 9). |
-| Keep an unsettled founding proposal | at least 30 days | 5.5 lets an operator drop it after a stated time. Dropped lazily: a founding submission first deletes founding proposals older than that, in its own transaction. |
+| Unsettled founding proposals, all groups | 1,024 | Founding takes nothing but its own keys (section 9). Counted and admitted under the pool's turn ("One at a time"). Settled and dropped ones are not counted. |
+| Keep an unsettled founding proposal | 30 days on the registrar's clock | 5.5 lets an operator drop it after a stated time. Dropped by rule, not by deletion ("One at a time"). |
 
 No limit on settled entries or rivals beyond the body size: a rival
 turned away for a limit hides a finding (5.2 rule 7). The limits are
@@ -325,13 +429,34 @@ in `crates/identikey-groups`, run against real Postgres through
 
 ## Why no ADR
 
-ADR-013's 2026-12-02 amendment already makes the group profile the
-governed-actor contract and says a group selects no Registry. ADR-006
-already says Postgres via sqlx with the offline cache. ADR-012 already
-says core is a replica and not the home of a collective's log, and the
-registrar is exactly that: a group moves to another registrar by
-delivering its entries there (profile 5.2). The crate boundary is a
-module layout decision recorded here.
+ADR-013's 2026-12-02 amendment, and the living requirement "The
+governed actor may be a group" folded with it, already make the group
+profile the governed-actor contract here and say a group selects no
+Registry; that is the justification. ADR-006
+already says Postgres via sqlx with the offline cache. ADR-012 is about
+keyspaces and is not stretched to cover groups here; it is named only
+because its stance for a keyspace log, that core holds a replica and not
+the home, has the same shape as what the profile says of a registrar (a
+group moves by delivering its entries elsewhere, 5.2). The crate boundary
+is a module layout decision recorded here.
+
+## After the first advise
+
+`reviews/2026-12-02-advise.md` (astra-arch-review, send-back at
+`d7ede97`) asked for four changes. Each is carried out above and in the
+delta.
+
+| # | Asked | Where it is answered |
+|---|---|---|
+| 1 | Unreadable is decided at 5.5 step 4, not before steps 1 to 3 | F1, "Where it is called"; delta "The registrar checks before it stores" and scenarios "Unreadable decided at step 4", "Earlier steps win over unreadable" |
+| 2 | The global founding limit and cleanup across groups need their own synchronization | "One at a time": the pool's turn, lock order, dropping by rule, try-locked cleanup; delta "Each request is all or nothing" and scenarios "Founding pool at its edge", "Dropped founding proposal" |
+| 3 | Key elements are faults of the entry, deferred past the earlier gates | "Key elements"; delta "Registrar wire conventions" and scenario "Bad key element waits for the check" |
+| 4 | Candidate membership at 5.7 step 6, before the merged-entry check | "The candidate probe"; delta "Signature addition" and scenario "Candidate before size" |
+
+The non-blocking notes: the migration is 0011, since version 10 is the
+inline migration of `MIGRATOR`, and tests use that migrator; writers read
+in `READ COMMITTED` after their lock; the off mount covers the base and
+every path under it; the last task names one flag.
 
 ## What the witness inherits
 

@@ -51,6 +51,17 @@ The registrar SHALL follow profile 2.1, 2.2, and section 7.
 - A request map is closed. A request body that is not deterministic
   CBOR, is not the shape the route takes, or carries a key the profile
   does not name SHALL be refused `malformed` (400).
+- The outer container and the keys inside it are separate. A `keys`
+  value that is not an array, or is an empty array, and a `Signature`
+  with no `key`, are faults of the container and are `malformed`. Each
+  element of `keys`, and the `key` of a `Signature`, SHALL be kept as
+  raw CBOR until the route's step that checks the entry or the
+  signature is reached. Only then SHALL it be read as a `Key`, and an
+  element that is not one SHALL be a fault of the entry (group standard
+  §13): the request is refused `entry-rejected` with the reason the
+  verifier gives, or with an earlier fault of the same entry where the
+  verifier finds one before it reads the supplied keys. A bad key element
+  SHALL NOT change the answer of any step before that one.
 - A path value SHALL decode to exactly the bytes or the integer it
   stands for: an XID or an entry hash is base58btc of exactly 32 bytes
   and is the one text of those bytes; a sequence is decimal digits with
@@ -97,11 +108,19 @@ settlement record by the verifier's settlement test (group standard
 §9). An entry the registrar cannot read is a **checked unreadable
 entry** when it passes the four checks of group standard §15 against
 the state at its parent, the fourth being a receipt by the witness of
-that state. Whether an entry is unreadable SHALL be decided before any
-other check of the route that reads it, by the classification of group
-standard §15 as the verifier makes it, and an unreadable entry SHALL be
-answered as unreadable whatever else is wrong with it where the profile
-says so (profile 5.5 step 4).
+that state.
+
+On the proposal route, whether an entry is unreadable SHALL be decided
+at step 4 of profile 5.5, after decode and the founding XID check (step
+1), the settled lookup (step 2), and the parent (step 3), and before
+anything else of step 4, by the verifier's §15 classification
+(`identikey_group::why_unreadable`). An entry it classifies as unreadable
+SHALL be answered `unreadable` whatever else is wrong with it at step 4,
+its signatures and its key elements included. The classification SHALL
+NOT change the answer of steps 1 to 3. On the delivery route the order
+of profile 5.8 stands unchanged: decode, a held entry, the parent, then
+the check, in which an unreadable entry is a checked unreadable entry or
+is refused with the §15 check it fails.
 
 The state at a parent SHALL come from replaying the registrar's served
 chain with the verifier from the founding entry. If the stored chain
@@ -113,10 +132,20 @@ store something for that group with `unavailable` and SHALL log it.
 - WHEN a client submits an entry signed only by a key that is no member's
 - THEN the answer is 422 `entry-rejected` with the verifier's reason and nothing is stored
 
-#### Scenario: Unreadable decided first
+#### Scenario: Unreadable decided at step 4
 - GIVEN a founded group at its tip
-- WHEN a client submits an entry of a kind the verifier does not implement, whose signatures are also wrong
-- THEN the answer is 422 `unreadable` and nothing is stored
+- WHEN a client submits, with its parent the tip, an entry of a kind the verifier does not implement whose signatures are also wrong, and the same with a key element that is not a `Key`
+- THEN each answer is 422 `unreadable` and nothing is stored
+
+#### Scenario: Earlier steps win over unreadable
+- GIVEN an entry of a kind the verifier does not implement
+- WHEN it is submitted under an XID the registrar holds nothing for, under an XID with only a founding proposal, and with a parent that is not the tip
+- THEN the answers are `unknown-group`, `not-founded`, and `parent-not-tip` with the tip, and an unreadable founding entry under another XID is `entry-rejected`, `xid-mismatch`
+
+#### Scenario: Bad key element waits for the check
+- GIVEN a settled entry the registrar holds
+- WHEN it is delivered again, and submitted as a proposal, with one element of `keys` that is not a `Key`
+- THEN the delivery answers 200 `known` and the proposal 200 `settled`, and a readable entry with such an element and a stale parent answers `parent-not-tip`
 
 ### Requirement: Served chain and rivals
 
@@ -279,8 +308,9 @@ settled readable entry), `superseded` (an entry after the founding one
 whose parent is no longer the tip), `expired` (`exp` earlier than the
 registrar's clock), then `approved` or `open` as the check against the
 state at the tip found it. The registrar SHALL NOT forget a superseded
-or expired proposal. It MAY drop a founding proposal that has not
-settled, no sooner than 30 days after it was first stored.
+or expired proposal. It SHALL drop a founding proposal that has not
+settled 30 days after it was first stored, as "Each request is all or
+nothing" says.
 
 #### Scenario: proposal-status-order
 - GIVEN a proposal whose parent is no longer the tip and whose `exp` has passed
@@ -303,7 +333,11 @@ superseded proposal), expiry (`expired`), a signature it already has
 that key is `key-signed`), the signature (it verifies under `key` over
 the entry's `sign_digest`, or `signature-invalid`; `key` is a candidate
 key of the entry, or `signature-unattributable`), the check of the
-entry with the signature added, and store. A refused request SHALL
+entry with the signature added, and store. Whether `key` is a candidate
+key SHALL be decided at step 6 by the verifier, on the stored entry's
+content with only the new signature attached, so that no fault of the
+entry with every signature (its size, a limit, a wrong state digest)
+can answer for it. That fault is found at step 7. A refused request SHALL
 leave the proposal as it was. The registrar SHALL NOT ask who the
 caller is.
 
@@ -327,6 +361,11 @@ caller is.
 #### Scenario: signature-stranger
 - WHEN a valid signature by a key that is not a candidate key of the entry is added
 - THEN the answer is 422 `entry-rejected`, `signature-unattributable`
+
+#### Scenario: Candidate before size
+- GIVEN an open proposal whose signed entry is so close to 65,536 bytes that one more signature would pass it
+- WHEN a valid signature by a key that is not a candidate key is added, and then a valid signature by a candidate key
+- THEN the first answers `entry-rejected`, `signature-unattributable`, and the second `entry-rejected`, `entry-too-large`, and the proposal is unchanged by both
 
 #### Scenario: signature-reveals-fault
 - GIVEN an open proposal whose state digest is wrong
@@ -407,8 +446,24 @@ an entry added to the chain together with the tip and the status of the
 proposals it supersedes, a new proposal, or a merge of signatures. A
 refused request, or one that fails part way, SHALL leave the chain, the
 rivals, and every proposal as they were. Two requests that change one
-group SHALL be handled one at a time. A read SHALL see one consistent
-state of the group.
+group SHALL be handled one at a time. A writer SHALL read the group only
+after it holds the group's turn, and SHALL see what the previous holder
+committed. A read SHALL see one consistent state of the group.
+
+The limit on founding proposals is over all groups, so admitting a new
+founding proposal SHALL also be one at a time over all groups: a request
+that would store a new founding proposal SHALL hold a registrar-wide
+turn for the founding pool while it counts and stores, taken after its
+own group's turn and never before it. No request that holds the
+founding-pool turn SHALL wait for another group's turn. The count SHALL
+be of founding proposals that are not settled and not dropped.
+
+A founding proposal is dropped when 30 days have passed on the
+registrar's clock since it was first stored and it has not settled. From
+then on every route SHALL answer as if the registrar did not hold it,
+and it SHALL NOT count toward the limit. Whether its row is still there
+SHALL NOT change any answer. A row of a dropped founding proposal MAY be
+deleted only by a request that holds that group's turn.
 
 #### Scenario: refusal-changes-nothing
 - GIVEN any group
@@ -420,6 +475,16 @@ state of the group.
 - WHEN both are delivered at the same time
 - THEN one extends the chain and the other is a rival
 
+#### Scenario: Founding pool at its edge
+- GIVEN 1,023 founding proposals that are not settled and not dropped
+- WHEN founding entries of two different XIDs are submitted at the same time, many times over
+- THEN exactly one is stored each time and the other is refused `limit`, and the pool never holds more than 1,024
+
+#### Scenario: Dropped founding proposal
+- GIVEN a founding proposal stored 30 days ago on the registrar's clock and not settled
+- WHEN a client reads it, adds a signature to it, or reads its group, while another founding submission or a settled founding delivery for it runs at the same time
+- THEN it is answered as not held, it is not counted, and the founding delivery is placed as for a registrar that held nothing for the XID
+
 ### Requirement: Registrar operator limits
 
 The registrar SHALL apply these limits, and no others, and SHALL answer
@@ -430,7 +495,7 @@ a request turned away for one with 429 `limit` and change nothing.
 | Request body | 131,072 bytes |
 | Proposals at a group's tip with status `open` or `approved` | 64. A new proposal past it is refused; a merge into a held one is not. |
 | Founding proposals not settled, over all groups | 1,024 |
-| How long an unsettled founding proposal is kept | at least 30 days, then it may be dropped |
+| How long an unsettled founding proposal is kept | 30 days on the registrar's clock, then it is dropped |
 
 The registrar SHALL NOT turn away a settled entry or a rival for a
 limit other than the body size, so no finding is hidden from its
