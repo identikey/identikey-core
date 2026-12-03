@@ -6,17 +6,20 @@ file.
 
 ## D1 (human): what the remote-browser journey may claim
 
-**Status: open. Blocks activation.** A later human reply on
-2026-12-03 was "Leave undecided; continue independent work"
-(`steer.md`, "Human response"). The ASK stays open. Remote text stays
-in this draft. RELAY-6 is not accepted. The profile is not cut to
-same-computer only.
+**Status: resolved, 2026-12-03. Option D. B is a later intention.**
+Verified from thread `5b256ade-8291-4e51-9ff7-b19c1ed62518`: Duke
+approved no pairing-code remote journey, and at 20:39:53 UTC told
+Fable to bring that decision here. That follows the 20:36 "leave
+undecided" dialog and replaces it. Root DECISION 3. Shape:
+`docs/shapes/sign-in.md` section 4, J1 and J5.
 
-An earlier note in this section, and commit `7492320`, record option
-D (no pairing-code remote journey; passkeys under a new intention).
-That note is not applied. The paragraph under this status is that
-earlier note, kept so the conflict is visible. This lane does not
-revise the remote requirement to D or to A.
+This profile and quf.8 are same-computer app approval only. There is
+no pairing code, no check value, and no per-identity remote opt-in.
+A passkey as a sign-in-only operational key is not this change. It
+never recovers identity control. RELAY-6 is not accepted, because
+that journey is not in the profile. Keeping `mode` with the only
+legal value `local` does not reserve a remote meaning. A later
+remote mechanism needs its own reviewed profile change.
 
 The text below is the question as it was asked. The steer of 2026-12-03 put remote
 browsers in the first release and said that is "not acceptance of a

@@ -1,15 +1,17 @@
 # add-native-browser-approval-profile
 
-> **PENDING**
+> **PENDING** a fresh independent read of the same-computer scope. D1
+> is resolved and is not the reason for this banner.
 
 Bead `identikey-core-quf.2`. Architecture rigor, human-gate. Initial
 architecture draft by Fable 5.2 (`claude-fable-5-2`), 2026-12-03. This is
 a draft for independent review, not a review verdict and not an accepted
 contract.
 
-**One decision is with the human before this can activate:** the remote
-browser relay policy (`decision.md`, D1). O1 through O6 are decided by
-the orchestrator in `steer.md`. That ruling does not answer D1.
+**D1 is resolved as same-computer only** (`docs/shapes/sign-in.md`
+section 4, J5; root DECISION 3). There is no pairing-code remote
+journey. O1 through O6 stay as in `steer.md`. A fresh independent
+read is required because the prior reviews covered the remote draft.
 
 **Preparation (2026-12-03).** Inputs: core `f3b67f8`, protocol `94f7209`
 (the `identikey-auth` challenge, verify, nonce and signer sources are
@@ -48,11 +50,9 @@ New capability `native-browser-approval`:
 - **Same computer:** the app opens the local default browser at the
   issuer with a one-time attach secret. That browser claims the ticket
   and, on a click, attaches its own pending request.
-- **Remote browser:** drafted as option A of D1 (the person types a
-  pairing code from the app into the browser, then types a check value
-  from the browser into the app). It is not relay resistant against a
-  victim who gives the code to an attacker or to a fake page. **This
-  part is PENDING the human's decision.**
+- **No remote pairing.** A browser on another computer is not approved
+  by a code from the app. `mode` is `local` or the request is
+  rejected. Passkeys are a later intention.
 - **A dedicated signature purpose.** The app signs a dCBOR array
   whose third element is a byte string of the canonical transcript,
   domain `identikey-auth/v1` / `browser-approval`, with the
@@ -98,12 +98,9 @@ and the identikey-desktop app window.
   issuer, the purpose, and for a relying party its client id and
   redirect host. The person approves. The browser finishes: the account
   page, or the redirect back to the relying party.
-- **Working, remote (option A, PENDING D1).** The person turns on
-  "Allow sign-in on other devices" for the identity once. In the app
-  they choose "Sign in on another device" and read a pairing code. They
-  type it into the sign-in page on the other device. That page shows a
-  check value. They type the check value into the app, read the
-  context, and approve.
+- **Not offered.** A browser on another computer is not approved with
+  a pairing code. The app has no "sign in on another device" action
+  for this profile.
 - **Empty.** The app-opened tab finds no pending sign-in in that
   browser. It offers to start a first-party sign-in there, and says
   that a sign-in begun in a different browser or a private window
@@ -112,7 +109,7 @@ and the identikey-desktop app window.
   changed, or stale state: both the page and the app name the reason
   and offer to start again. Nothing is half signed in.
 - **Off.** The routes are mounted only when a flag is exactly `1`
-  (unset is 404). Remote is off for every identity until its owner
+  (unset is 404). There is no remote opt-in. A non-local mode is
   turns it on in the app.
 
 ## Out of scope

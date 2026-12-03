@@ -2,13 +2,12 @@
 
 This node is architecture only. It owes a reviewed contract, not code.
 
-- [ ] ASK: D1 stays open. On 2026-12-03 the human left the remote
-      relay policy undecided. That does not accept RELAY-6 and does
-      not drop remote from the draft. Revise nothing in the remote
-      requirement until a later answer picks a policy.
-- [ ] Revise the remote requirement, `design.md` sections 6 to 7, and
-      `adr-amendment.md` to match the D1 answer, and remove the PENDING
-      mark from the requirement heading.
+- [x] D1 resolved as option D (same-computer only). Remote pairing,
+      check value, and remote opt-in are out of the spec. `mode` is
+      `local`; other values are rejected. Passkeys are not this
+      change. H1 and the leakage tests stay for quf.8.
+- [ ] Fresh independent review of this revised contract. The round 1
+      and round 2 verdicts do not cover the scope change.
 - [x] Orchestrator ruled on O1 to O6 (`steer.md`, root DECISION 2).
       Applied in `decision.md`. D1 is not part of that ruling.
 - [x] Independent architecture review by Astra, rounds 1 and 2
@@ -16,10 +15,9 @@ This node is architecture only. It owes a reviewed contract, not code.
       `reviews/2026-12-03-astra-advise-r2.md`). R1–R5 are fixed.
       Round 2 is still send-back because D1 is unanswered. Acceptance
       waits on that human answer and a fresh read after it is applied.
-- [x] Section 4 reconciled to the quf.1 draft's control and
-      operational split (separate operational entries; control,
-      including `control.pq`, does not sign a login). quf.1 is still
-      a draft. Re-check after it is accepted.
+- [x] Section 4 reconciled to accepted quf.1 (`c7ea352`): one
+      operational entry signs; control, including `control.pq`, does
+      not. Round-2 authority review is closed with that node.
 
 Handoffs, not owed here:
 

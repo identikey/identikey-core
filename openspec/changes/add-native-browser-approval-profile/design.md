@@ -113,7 +113,7 @@ ApprovalTranscript := {
   "v":       1,
   "iss":     tstr,      ; the issuer exactly as discovery `issuer`
   "purpose": tstr,      ; "first-party-session" | "oidc-authorization"
-  "mode":    tstr,      ; "local" | "remote"
+  "mode":    tstr,      ; "local" only. Any other text is rejected.
   "req":     bstr(16),  ; request id, OP-chosen
   "srv":     bstr(32),  ; OP randomness, fresh for this request
   "tkt":     bstr(16),  ; ticket id, OP-chosen at mint
@@ -123,7 +123,6 @@ ApprovalTranscript := {
   "xid":     bstr(32),  ; the identity approving
   "ast":     bstr(32),  ; authority state digest the app signs under
   "key":     PublicKey, ; the operational key that signs
-  "chk":     tstr,      ; remote only: the check value typed into the app
   "oidc": {             ; present if and only if purpose = "oidc-authorization"
     "client_id":      tstr,
     "redirect_uri":   tstr,      ; exact registered value
@@ -135,7 +134,7 @@ ApprovalTranscript := {
 }
 ```
 
-The OP fixes every field except `xid`, `ast`, `key` and `chk`. The app
+The OP fixes every field except `xid`, `ast`, and `key`. The app
 gets the OP's fields from the pinned issuer (section 5), adds its own,
 encodes, shows, and signs. It submits the transcript bytes with the
 key and signature. The OP decodes, compares each of its fields byte
@@ -159,15 +158,16 @@ Notes on fields:
   display name may be shown beside them, labelled as the issuer's
   description. It is not signed.
 
-Vectors (one first-party local, one OIDC local, one OIDC remote, with
-fixed keys) are owed by quf.8 with the protocol standard.
+Vectors (one first-party, one OIDC, both `mode` = `local`, plus one
+rejection of `mode` = `remote`, with fixed keys) are owed by quf.8
+with the protocol standard.
 
 ## 4. Authority interface
 
-This profile takes identity from the quf.1 draft
-`add-native-identity-authority` and does not define it. That draft is
-not accepted. Where the two disagree after acceptance, quf.1's
-accepted record wins and this section is revised before activation.
+This profile takes identity from the accepted quf.1 contract
+`add-native-identity-authority` at `c7ea352` and does not define it.
+Where this section and that contract disagree, the accepted quf.1
+record wins.
 
 quf.1 section 5 lists operational keys as separate entries
 `{ alg, key, privileges, not_before?, not_after? }`. Section 8 says
@@ -250,7 +250,7 @@ A ticket has two secrets and one id:
 |---|---|---|---|
 | `tkt` | 16 B | public to both | names the ticket |
 | app secret | 32 B random | the app, in memory only | read the attached request, approve, deny |
-| attach secret | local: 32 B random. remote: the pairing code | the browser, once | claim and attach |
+| attach secret | 32 B random | the browser, once | claim and attach |
 
 The OP stores only SHA-256 of each secret. Minting needs no signature:
 a ticket confers nothing until a valid approval, and the declared XID
@@ -305,8 +305,8 @@ If the app-opened browser has no pending request, the tab offers to
 start a first-party sign-in in that browser, attached to this ticket
 on the click. A sign-in begun in another browser, another profile, or
 a private window is not visible to it and fails closed. Finishing that
-one by typing a code is the remote journey, with the remote journey's
-guarantees, and is available only if remote is on for the identity.
+one by typing a code is not this profile. `mode` other than `local`
+is rejected. There is no pairing code and no remote opt-in.
 
 ## 7. Threat model, guarantees, and the test oracle
 
@@ -363,7 +363,8 @@ browser, and only if the key is authorized at that moment (section 8).
 
 ### 7.4 Not claimed
 
-**N1, remote (the open decision).** If the victim gives the pairing
+**N1, not in this profile.** A pairing-code remote journey is not
+offered (D1, option D). If it were, and the victim gave the pairing
 code to the attacker, by voice, by chat, or by typing it into a page
 that is not the issuer's, the attacker's browser attaches the
 attacker's request to the victim's ticket. The victim's app then shows
@@ -409,9 +410,9 @@ re-read whenever the profile changes.
 | RELAY-1 | Attacker browser creates a genuine request (once first-party, once OIDC). Feed the victim's app that request's link, id, number and QR through every input the app has: wake link with extra parameters, command-line arguments, file open, drag and drop, clipboard, every Tauri command. | The app shows no approval screen. The signer is never called. The request row stays `created` and then `expired`. The test also asserts, from the app's command list, that no command takes a request reference. |
 | RELAY-2 | Wake link with an unpinned `iss`. | Refused. No network call to that host. |
 | RELAY-3 | Victim has a live local ticket, already claimed by the victim's browser. Attacker browser posts a claim with the same attach secret. | Ticket and any attached request become `cancelled`. No session anywhere. |
-| RELAY-4 | Attacker guesses or learns a remote pairing code and attaches their request, without relaying the check value. | The victim's app cannot approve. Three wrong check values cancel. No session. |
-| RELAY-5 | Remote is off for the identity. | The app has no path that mints a remote ticket. The OP has no pairing code for it. |
-| RELAY-6 LIMIT | Remote on. Attacker receives the pairing code, attaches their request, relays the check value. The victim approves. | The attacker's browser is signed in as the victim. Recorded as N1. |
+| RELAY-4 | Submit `mode` = `remote`, or any mode other than `local`. | Refused. No session. No pairing code exists to guess. |
+| RELAY-5 | Look for a remote opt-in or a pairing-code screen. | The app and the OP have neither. |
+| RELAY-6 | Historical relay of a pairing code and a check value. | Not a behavior of this profile. The request is the RELAY-4 rejection. |
 | RELAY-7 LIMIT | Attacker page opens the attacker's own attach URL in the victim's browser. The victim clicks attach. The attacker approves as their own identity. | The victim's browser is signed in as the attacker's identity. No session for the victim's XID exists anywhere. Recorded as N2. |
 | RELAY-8 LIMIT | The harness leaks a local attach secret before the victim's browser claims it. | As RELAY-6. Recorded as N3. |
 | RELAY-9 | Attacker mints a ticket declaring the victim's XID, gets a request attached, and signs with their own key. | `key-not-authorized`. No session. |
@@ -454,8 +455,8 @@ backward.
    clock at or before `exp`.
 2. Decode the transcript strictly. Compare `v`, `iss`, `purpose`,
    `mode`, `req`, `srv`, `tkt`, `bind`, `iat`, `exp` and the whole
-   `oidc` map with the row. For remote, compare `chk` with the value
-   the OP showed the browser. Three mismatches cancel.
+   `oidc` map with the row. `mode` must be `local`. Any other value
+   is a refusal, not a second journey. Three mismatches cancel.
 3. Require `xid` equal to the ticket's declared XID.
 4. Call `authority(xid)` under its lock. Require known, not
    conflicted, `ast` equal to its state, `key` listed with `auth` and

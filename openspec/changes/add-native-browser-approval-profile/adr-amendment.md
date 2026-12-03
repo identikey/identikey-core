@@ -30,10 +30,10 @@ Text marked `[D1]` depends on that answer and is written for option A.
 >    issuer's attach page with a one-time 256-bit secret. The browser
 >    that receives it claims the ticket on load and attaches on a
 >    click.
-> 3. `[D1]` **Remote browser:** the person types a pairing code from
->    the app into the issuer's page on the other device, then types a
->    check value from that page into the app. Remote is off for an
->    identity until its owner turns it on.
+> 3. **No remote pairing.** This profile does not approve a browser
+>    on another computer. `mode` is `local`. Any other value is
+>    rejected. A passkey sign-in is a later intention and is not a
+>    reserved meaning of this field.
 > 4. **The approval is its own signature purpose.** The operational
 >    key signs a dCBOR array `["identikey-auth/v1",
 >    "browser-approval", bstr(canonical transcript bytes)]`. A third
@@ -64,13 +64,16 @@ Text marked `[D1]` depends on that answer and is written for option A.
 > the victim. On the same computer, under the stated assumptions, only
 > a browser in the person's own session can attach a request.
 >
-> **What this does not claim.** `[D1]` The remote journey is not
-> phishing resistant and not relay resistant. A victim who gives the
-> pairing code to an attacker, or types it into a page that is not the
-> issuer's, and then approves, signs the attacker in. On the same
-> computer, a victim who clicks attach on an attacker's ticket is
-> signed in to the attacker's identity (login CSRF). Tests pin both
-> limits.
+> **What this does not claim.** There is no remote pairing journey, so
+> this profile does not claim one is phishing resistant. A victim who
+> could give a pairing code to an attacker is outside this profile. The
+> historical limit was: a person who gives the code to an attacker, or
+> types it into a page that is not the
+> issuer's, and then approves, would sign the attacker in. That path
+> is not built. On the same computer, a victim who clicks attach on
+> an attacker's ticket is signed in to the attacker's identity (login
+> CSRF). The same-computer tests pin that limit. A transcript with
+> any mode other than `local` is rejected.
 >
 > **Consequences.** Two new tables and a provenance reference on
 > sessions. A custom URL scheme and an open-URL call in the desktop

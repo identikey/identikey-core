@@ -149,37 +149,29 @@ SHALL cancel the ticket and any request attached to it.
 - THEN it offers to start a first-party sign-in there and attaches
   nothing from any other browser
 
-### Requirement: Remote attachment is by a pairing code typed into the browser (PENDING D1)
+### Requirement: Only a same-computer approval is in this profile
 
-For mode `remote`, the app SHALL show a pairing code that the person
-types into the issuer's page in the other browser. The issuer SHALL
-then show that browser a check value, and the approval transcript
-SHALL carry the check value as the person typed it into the app. A
-wrong check value SHALL be refused, and three SHALL cancel. The app
-SHALL mint a remote ticket only for an identity whose owner has turned
-remote sign-in on in the app, and it SHALL be off until then. No page,
-message, or document SHALL describe the remote journey as phishing
-resistant or relay resistant.
+`mode` SHALL be the text `local`. A transcript, ticket, or request
+whose mode is `remote` or any other value SHALL be rejected and SHALL
+mint no session and no code. This profile SHALL NOT offer a pairing
+code, a check value, or a setting that turns a remote browser journey
+on. The presence of a `local`-only mode SHALL NOT reserve a remote
+meaning for a later release. A remote mechanism needs its own reviewed
+profile change. Passkeys as sign-in-only operational keys are not
+this profile.
 
-#### Scenario: A guessed code cannot be approved
+#### Scenario: A remote mode is rejected
 
-- GIVEN an attacker who attached their request with a guessed code
-- WHEN the victim's app asks for the check value
-- THEN the victim has none to type, and three wrong values cancel
+- GIVEN a well-formed approval whose transcript mode is `remote`
+- WHEN it is submitted
+- THEN it is refused, and no session or code exists
 
-#### Scenario: Remote is off until turned on
+#### Scenario: There is no pairing-code path
 
-- GIVEN an identity that has not turned remote sign-in on
-- WHEN the person looks for it
-- THEN the app offers no way to mint a remote ticket
-
-#### Scenario: The limit is pinned
-
-- GIVEN remote is on, and the victim gives the pairing code to an
-  attacker who relays the check value
-- WHEN the victim approves
-- THEN the attacker's browser is signed in as the victim, and the test
-  that shows this is kept and marked as a limit
+- GIVEN the app and the issuer
+- WHEN the person looks for a way to approve a browser on another
+  computer
+- THEN neither offers a pairing code or a check value
 
 ### Requirement: Approval checks current authority and inserts nothing
 
