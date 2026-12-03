@@ -135,3 +135,32 @@ See morphist-tools `CONVENTIONS.md`.
   row and does not contact the OP.
   (`Papyrus/src-tauri/src/commands/identity.rs`,
   `openspec/specs/managed-custody/spec.md`)
+- 2026-12-02 — `identikey_keys::MIGRATOR` holds an inline migration with
+  version 10 that has no file. A lane that adds a migration must read the
+  migrator, not only the directory, and tests must use
+  `#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]`.
+  (`crates/identikey-keys/src/lib.rs`)
+- 2026-12-02 — `dcbor::CBOR` is not `Send`. An axum handler keeps encoded
+  bytes and holds no CBOR value across an `.await`.
+  (`crates/identikey-groups/src/registrar`)
+- 2026-12-02 — Founding a group needs a signature from every key on the
+  first roster. A roster with a managed key therefore needs the
+  `/group-approval` ceremony before the group exists.
+  (`scripts/group-journey.sh`)
+- 2026-12-02 — A seat whose only key is managed is stranded by a climb to
+  self-custody, which destroys `managed_key_blob`. Put a self-held key on
+  the seat first. (`crates/identikey-keys/src/group_approval.rs`,
+  `docs/ARCHITECTURE.md` ADR-015)
+- 2026-12-02 — A witness in recovery writes no row, so it cannot settle its
+  own replacement. A group it serves leaves only by the exit path, and a
+  group with no usable exit key waits for the operator.
+  (`crates/identikey-groups/src/witness/mod.rs`, `docs/ARCHITECTURE.md` ADR-014)
+- 2026-12-02 — Housekeeping that deletes on a request path or reads a clock
+  before taking the lock cost three review rounds on the registrar. Stale
+  founding proposals are deleted only by the operator's prune command,
+  which locks, then reads the clock, then re-reads the row.
+  (`crates/identikey-groups/src/registrar/prune.rs`)
+- 2026-12-02 — Hand-ordered checks per route cost three review rounds on
+  the service profile. One gate order shared by every signing route, with
+  a table of invariant by path, ended them.
+  (identikey-protocol `docs/standards/identikey-group-service-v1.md` §6)
