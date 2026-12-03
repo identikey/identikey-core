@@ -79,19 +79,22 @@ crates/
   identikey-oidc/         OIDC provider over the custody ladder
   identikey-oidc-client/  relying-party JWT/JWKS validator (not the OP)
   identikey-recovery/     assisted key recovery (C3): guardians, SSKR
+  identikey-groups/       group registrar and group witness (off unless flagged)
   identikey-server/       axum binary: hosted pages, WebAuthn, web assets
 web/                      static SvelteKit app served from web/build
 docs/                     architecture, OIDC certification, standards
 scripts/dev-server.sh     local OP launcher (this checkout, :8080)
 scripts/install-local-op.sh
                           Homebrew service identikey-local (:8070)
+scripts/group-journey.sh  throwaway registrar, witness, and approval run
 ```
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md)
+- [Architecture](docs/ARCHITECTURE.md) — ADR-014 is the group witness, ADR-015 is managed group approval
 - [Custody ladder](docs/custody-ladder.md)
 - [OIDC certification](docs/oidc/README.md)
+- Group services stay off unless `IDENTIKEY_GROUP_REGISTRAR`, `IDENTIKEY_GROUP_WITNESS`, or `IDENTIKEY_GROUP_APPROVAL` is exactly `1`. None of those are set on the production guest, and no production witness key exists. The registrar and the witness are `crates/identikey-groups` (`/group-registrar`, `/group-witness`). Managed approval is `/group-approval`. `scripts/group-journey.sh` runs them with `ikey group` on two throwaway servers. Operator notes are in `CLAUDE.md`.
 - `CLAUDE.md`: deploy, clients, encoding conventions, and operator notes
 
 ## Contributing

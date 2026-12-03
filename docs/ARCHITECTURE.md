@@ -1332,9 +1332,9 @@ contract reads when the governed actor is a group and not a keyspace.
 
 ## ADR-014: identikey-core hosts a group witness; its register is the decision ✅ Decided 2026-12-02
 
-**Status.** Records the architecture of `openspec/changes/add-group-witness` (capability
+**Status.** Records the architecture of `openspec/changes/archive/2026-12-02-add-group-witness` (capability
 `group-witness`), accepted by the independent architecture review in
-`openspec/changes/add-group-witness/reviews/2026-12-02-advise-3.md`. The protocol is
+`openspec/changes/archive/2026-12-02-add-group-witness/reviews/2026-12-02-advise-3.md`. The protocol is
 `identikey-protocol` `docs/standards/identikey-group-service-v1.md` section 6; this
 repository implements it and does not extend it.
 
@@ -1399,9 +1399,9 @@ fork the group cannot repair without its exit key.
 
 ## ADR-015: The OP signs group entries with the managed key, after consent that names the entry ✅ Decided 2026-12-02
 
-**Status.** Records the architecture of `openspec/changes/add-managed-group-approval`
+**Status.** Records the architecture of `openspec/changes/archive/2026-12-02-add-managed-group-approval`
 (capability `managed-custody`), accepted by the independent architecture review in
-`openspec/changes/add-managed-group-approval/reviews/2026-12-02-advise-2.md`. The profile
+`openspec/changes/archive/2026-12-02-add-managed-group-approval/reviews/2026-12-02-advise-2.md`. The profile
 (`identikey-protocol` `docs/standards/identikey-group-service-v1.md` section 10) leaves this
 ceremony to the operator and says only that its output is an ordinary signature.
 
