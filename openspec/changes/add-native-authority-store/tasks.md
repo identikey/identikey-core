@@ -147,9 +147,10 @@ tests covered this list.
 - [x] **public history**: byte-exact unsigned records and signatures in
       order; a second verifier fed that history reaches the same
       summary; no idempotency key or hosted field in the value.
-- [x] **table names stay in the module**: a source scan finds the four
-      table names only in `native_authority.rs`, the migration, and
-      tests.
+- [x] **table names stay in the module**: a source scan of workspace
+      Rust and SQL finds the four table names only in
+      `native_authority.rs`, `0014_native_authority.sql`, and
+      `0015_native_authority_superseded_conflict.sql`.
 
 ### Not this node
 

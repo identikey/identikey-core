@@ -619,7 +619,9 @@ work on `accounts` and `custody_records`, which a native XID cannot
 have. This is release policy G10 for this node.
 
 The four table names appear in SQL only inside `native_authority.rs`
-and the migration. A test scans the workspace sources for them.
+and migrations `0014_native_authority.sql` and
+`0015_native_authority_superseded_conflict.sql`. A test scans the
+workspace Rust and SQL sources for them.
 
 What the store cannot stop: a role with direct SQL access. The triggers
 stop update and delete of records; they do not stop an insert by hand.

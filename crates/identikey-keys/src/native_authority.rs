@@ -1297,18 +1297,44 @@ mod tests {
     async fn idempotent_retry_and_key_reuse(pool: PgPool) {
         let (device_pk, _) = device();
         let (genesis, sigs, xid) = signed(&[2u8; 32], 1, None, vec![op(device_pk, None)]);
-        let store = NativeAuthority::new(pool);
+        let store = NativeAuthority::new(pool.clone());
         let key = [7u8; 16];
         let first = store
             .ingest_candidate(&genesis, &sigs, true, Some(&key))
             .await
             .unwrap();
         assert!(matches!(first.outcome, Outcome::Accepted));
+        let head_before = store.status(&xid).await.unwrap();
+        let records_before: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM native_authority_records WHERE xid = $1",
+        )
+        .bind(xid.as_slice())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let retry = store
             .ingest_candidate(&genesis, &sigs, true, Some(&key))
             .await
             .unwrap();
         assert!(matches!(retry.outcome, Outcome::Accepted));
+        assert_eq!(store.status(&xid).await.unwrap(), head_before);
+        let records_after: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM native_authority_records WHERE xid = $1",
+        )
+        .bind(xid.as_slice())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(records_before, records_after);
+        let attempts: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM native_authority_attempts WHERE xid = $1 AND idem_key = $2",
+        )
+        .bind(xid.as_slice())
+        .bind(key.as_slice())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(attempts, 1);
         let prev = sha256(&genesis);
         let (other, other_sigs, _) = signed(&[2u8; 32], 2, Some(prev), vec![]);
         let err = store
@@ -1316,8 +1342,10 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, StoreError::IdempotencyKeyReuse));
+        assert_eq!(store.status(&xid).await.unwrap(), head_before);
         let history = store.public_history(&xid).await.unwrap().unwrap();
         assert_eq!(history.chain.len(), 1);
+        assert_eq!(records_before, 1);
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -1345,6 +1373,60 @@ mod tests {
             r,
             Outcome::Accepted | Outcome::Conflict | Outcome::Retained
         ));
+        for (mark, a_first) in [(1u8, true), (2u8, false)] {
+            let secret = [180 + mark; 32];
+            let (genesis, sigs, ordered) = signed(&secret, 1, None, vec![]);
+            store
+                .ingest_candidate(&genesis, &sigs, true, None)
+                .await
+                .unwrap();
+            let prev = sha256(&genesis);
+            let (left_rec, left_sigs, _) =
+                signed(&secret, 2, Some(prev), vec![op(device().0, Some(1))]);
+            let (right_rec, right_sigs, _) =
+                signed(&secret, 2, Some(prev), vec![op(device().0, Some(2))]);
+            let (first_rec, first_sigs, second_rec, second_sigs) = if a_first {
+                (&left_rec, &left_sigs, &right_rec, &right_sigs)
+            } else {
+                (&right_rec, &right_sigs, &left_rec, &left_sigs)
+            };
+            store
+                .ingest_candidate(first_rec, first_sigs, true, None)
+                .await
+                .unwrap();
+            let second = store
+                .ingest_candidate(second_rec, second_sigs, true, None)
+                .await
+                .unwrap();
+            assert!(matches!(
+                second.outcome,
+                Outcome::Conflict | Outcome::Retained
+            ));
+            let chain: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*)::bigint FROM native_authority_records \
+                 WHERE xid = $1 AND kind = 'chain' AND seq = 2",
+            )
+            .bind(ordered.as_slice())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let evidence: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*)::bigint FROM native_authority_records \
+                 WHERE xid = $1 AND kind = 'evidence'",
+            )
+            .bind(ordered.as_slice())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(chain, 1);
+            assert_eq!(evidence, 1);
+            let head = store.status(&ordered).await.unwrap().unwrap();
+            assert_eq!(head.status, "conflict");
+            assert!(matches!(
+                store.authority_snapshot(&ordered, 1, true).await.unwrap(),
+                Authority::None { .. }
+            ));
+        }
         let history = NativeAuthority::new(pool)
             .public_history(&xid)
             .await
@@ -1441,6 +1523,24 @@ mod tests {
             .unwrap();
         assert!(matches!(refused.outcome, Outcome::Refused(_)));
         assert!(store.public_history(&xid).await.unwrap().is_none());
+        for sql in [
+            "SELECT COUNT(*)::bigint FROM native_authority_heads WHERE xid = $1",
+            "SELECT COUNT(*)::bigint FROM native_authority_records WHERE xid = $1",
+            "SELECT COUNT(*)::bigint FROM native_authority_attempts WHERE xid = $1",
+        ] {
+            let n: i64 = sqlx::query_scalar(sql)
+                .bind(xid.as_slice())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(n, 0, "{sql}");
+        }
+        let account: Vec<u8> = sqlx::query_scalar("SELECT xid FROM accounts WHERE xid = $1")
+            .bind(xid.as_slice())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(account, xid);
 
         let (g2, s2, xid2) = signed(&[10u8; 32], 1, None, vec![]);
         assert!(matches!(
@@ -1476,6 +1576,20 @@ mod tests {
             panic!("expected database error")
         };
         assert_eq!(db.code().as_deref(), Some("IKA01"));
+        let original: i64 =
+            sqlx::query_scalar("SELECT COUNT(*)::bigint FROM accounts WHERE xid = $1")
+                .bind(other.as_slice())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let gained: i64 =
+            sqlx::query_scalar("SELECT COUNT(*)::bigint FROM accounts WHERE xid = $1")
+                .bind(xid2.as_slice())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(original, 1);
+        assert_eq!(gained, 0);
 
         let user = bc_components::PrivateKeyBase::new();
         let ours = bc_components::PrivateKeyBase::new();
@@ -1539,10 +1653,15 @@ mod tests {
         Value::Map(map)
     }
 
-    fn handoff(secret: &[u8; 32], prev: [u8; 32], xid: [u8; 32]) -> (Vec<u8>, Vec<RawSig>) {
+    fn handoff(
+        secret: &[u8; 32],
+        seq: u64,
+        prev: [u8; 32],
+        xid: [u8; 32],
+    ) -> (Vec<u8>, Vec<RawSig>) {
         let unsigned = Value::Map(vec![
             ("prev".into(), Value::Bytes(prev.to_vec())),
-            ("seq".into(), Value::Uint(2)),
+            ("seq".into(), Value::Uint(seq)),
             ("v".into(), Value::Uint(3)),
             ("xid".into(), Value::Bytes(xid.to_vec())),
         ])
@@ -1561,29 +1680,14 @@ mod tests {
         )
     }
 
-    fn commit_next(secret: &[u8; 32]) -> [u8; 32] {
-        let pk = ed25519_dalek::SigningKey::from_bytes(secret)
-            .verifying_key()
-            .to_bytes();
-        let body = Value::Array(vec![
-            Value::Text(identikey_auth::native_state::NEXT_DOMAIN.into()),
-            Value::Map(vec![(
-                "classical".into(),
-                Value::Map(vec![
-                    ("alg".into(), Value::Text("ed25519".into())),
-                    ("key".into(), Value::Bytes(pk.to_vec())),
-                ]),
-            )]),
-        ]);
-        sha256(&body.to_bytes())
-    }
-
     fn signed_next(
         secret: &[u8; 32],
+        seq: u64,
+        prev: Option<[u8; 32]>,
         next: [u8; 32],
         ops: Vec<Value>,
     ) -> (Vec<u8>, Vec<RawSig>, [u8; 32]) {
-        let (mut unsigned, _sigs, xid) = signed(secret, 1, None, ops);
+        let (mut unsigned, _sigs, xid) = signed(secret, seq, prev, ops);
         let parsed = Value::from_bytes(&unsigned).expect("record");
         let Value::Map(mut fields) = parsed else {
             panic!("map");
@@ -1618,6 +1722,38 @@ mod tests {
             }
             if std::time::Instant::now() > deadline {
                 panic!("timed out waiting for a lock");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+    }
+
+    async fn wait_pid(pool: &PgPool, sql: &'static str) -> i32 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let pid: Option<i32> = sqlx::query_scalar(sql).fetch_optional(pool).await.unwrap();
+            if let Some(pid) = pid {
+                return pid;
+            }
+            if std::time::Instant::now() > deadline {
+                panic!("timed out waiting for a backend");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+    }
+
+    async fn wait_bound(pool: &PgPool, sql: &'static str, pid: i32) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let n: i64 = sqlx::query_scalar(sql)
+                .bind(pid)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            if n >= 1 {
+                return;
+            }
+            if std::time::Instant::now() > deadline {
+                panic!("timed out waiting for the lookup lock");
             }
             tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }
@@ -1674,7 +1810,60 @@ mod tests {
             .await
             .unwrap();
         assert!(!denied.permits("ed25519", &device_pk, "auth", 10));
+        assert!(matches!(denied, Authority::Active { head_seq: 2, .. }));
         after.commit().await.unwrap();
+
+        let (priv_pk, _) = device();
+        let (gp, gps, xidp) = signed(
+            &[24u8; 32],
+            1,
+            None,
+            vec![op_window(priv_pk.clone(), &["auth"], None, None)],
+        );
+        store.ingest_candidate(&gp, &gps, true, None).await.unwrap();
+        let prevp = sha256(&gp);
+        let (narrow, narrow_s, _) = signed(
+            &[24u8; 32],
+            2,
+            Some(prevp),
+            vec![op_window(priv_pk.clone(), &["sign"], None, None)],
+        );
+        let mut hold_priv = pool.begin().await.unwrap();
+        let held_priv = NativeAuthority::authority_for_update(&mut hold_priv, &xidp, 10, true)
+            .await
+            .unwrap();
+        assert!(held_priv.permits("ed25519", &priv_pk, "auth", 10));
+        let narrowing = store.clone_pool();
+        let priv_waiter = tokio::spawn(async move {
+            narrowing
+                .ingest_candidate(&narrow, &narrow_s, true, None)
+                .await
+        });
+        wait_lock(
+            &pool,
+            "SELECT COUNT(*)::bigint FROM pg_locks WHERE NOT granted",
+        )
+        .await;
+        let seq: i64 =
+            sqlx::query_scalar("SELECT head_seq FROM native_authority_heads WHERE xid = $1")
+                .bind(xidp.as_slice())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            seq, 1,
+            "privilege removal has not committed under the lookup lock"
+        );
+        hold_priv.commit().await.unwrap();
+        let narrowed = priv_waiter.await.unwrap().unwrap();
+        assert!(matches!(narrowed.outcome, Outcome::Accepted));
+        let mut after_priv = pool.begin().await.unwrap();
+        let denied_priv = NativeAuthority::authority_for_update(&mut after_priv, &xidp, 10, true)
+            .await
+            .unwrap();
+        assert!(!denied_priv.permits("ed25519", &priv_pk, "auth", 10));
+        assert!(denied_priv.permits("ed25519", &priv_pk, "sign", 10));
+        after_priv.commit().await.unwrap();
 
         let (keep_pk, _) = device();
         let (g2, g2s, xid2) = signed(
@@ -1720,19 +1909,22 @@ mod tests {
                 .ingest_candidate(&no_auth, &no_auth_sigs, true, None)
                 .await
         });
-        wait_lock(
+        let ingest_pid: i32 = wait_pid(
             &pool,
-            "SELECT COUNT(*)::bigint FROM pg_locks \
-             WHERE locktype = 'advisory' AND classid = 0 AND objid = 740740 AND NOT granted",
+            "SELECT pid FROM pg_locks \
+             WHERE locktype = 'advisory' AND classid = 0 AND objid = 740740 AND NOT granted \
+             LIMIT 1",
         )
         .await;
         let mut look = pool.begin().await.unwrap();
         let pending = tokio::spawn(async move {
             NativeAuthority::authority_for_update(&mut look, &xid2, 10, true).await
         });
-        wait_lock(
+        wait_bound(
             &pool,
-            "SELECT COUNT(*)::bigint FROM pg_locks WHERE NOT granted",
+            "SELECT COUNT(*)::bigint FROM pg_locks \
+             WHERE NOT granted AND pid <> $1 AND locktype IN ('tuple', 'transactionid')",
+            ingest_pid,
         )
         .await;
         sqlx::query("SELECT pg_advisory_unlock(740740)")
@@ -1742,6 +1934,7 @@ mod tests {
         let wrote = writing.await.unwrap().unwrap();
         assert!(matches!(wrote.outcome, Outcome::Accepted));
         let seen = pending.await.unwrap().unwrap();
+        assert!(matches!(seen, Authority::Active { head_seq: 2, .. }));
         assert!(
             !seen.permits("ed25519", &keep_pk, "auth", 10),
             "lookup that waited on ingest sees the new head"
@@ -1779,7 +1972,14 @@ mod tests {
         store.ingest_candidate(&n3, &n3s, true, None).await.unwrap();
         let p3 = sha256(&n3);
         let (n4, n4s, _) = signed(&secret, 4, Some(p3), vec![]);
+        let before = store.status(&xid).await.unwrap().unwrap();
+        let auth_before = store.authority_snapshot(&xid, 1, true).await.unwrap();
         let restarted = NativeAuthority::new(pool.clone());
+        assert_eq!(restarted.status(&xid).await.unwrap().unwrap(), before);
+        assert_eq!(
+            restarted.authority_snapshot(&xid, 1, true).await.unwrap(),
+            auth_before
+        );
         let next = restarted
             .ingest_candidate(&n4, &n4s, true, None)
             .await
@@ -1789,16 +1989,19 @@ mod tests {
 
         let (g, gs, sx) = signed(&[32u8; 32], 1, None, vec![]);
         store.ingest_candidate(&g, &gs, true, None).await.unwrap();
-        let (hand, hs) = handoff(&[32u8; 32], sha256(&g), sx);
+        let (hand, hs) = handoff(&[32u8; 32], 2, sha256(&g), sx);
         let sup = store
             .ingest_candidate(&hand, &hs, true, None)
             .await
             .unwrap();
         assert!(matches!(sup.outcome, Outcome::Superseded));
+        let saved = store.status(&sx).await.unwrap().unwrap();
+        assert_eq!(saved.status, "superseded");
+        assert!(saved.handoff_digest.is_some());
+        assert!(saved.pin.is_none());
         let again = NativeAuthority::new(pool.clone());
         let head = again.status(&sx).await.unwrap().unwrap();
-        assert_eq!(head.status, "superseded");
-        assert!(head.handoff_digest.is_some());
+        assert_eq!(head, saved);
         let (later, laters, _) = signed(&[32u8; 32], 2, Some(sha256(&g)), vec![]);
         let rival = again
             .ingest_candidate(&later, &laters, true, None)
@@ -1819,6 +2022,50 @@ mod tests {
             again.authority_snapshot(&sx, 1, true).await.unwrap(),
             Authority::None { .. }
         ));
+        let replay = NativeAuthority::new(pool.clone());
+        let combined = replay.public_history(&sx).await.unwrap().unwrap();
+        let mut verifier = identikey_auth::native_state::NativeState::new();
+        for rec in &combined.chain {
+            assert_eq!(verifier.observe(&rec.unsigned, &rec.sigs, true), "accepted");
+        }
+        let hand_row = combined.handoff.as_ref().expect("handoff");
+        assert_eq!(
+            verifier.observe(&hand_row.unsigned, &hand_row.sigs, true),
+            "superseded"
+        );
+        for rec in &combined.evidence {
+            let outcome = verifier.observe(&rec.unsigned, &rec.sigs, true);
+            assert!(outcome == "conflict" || outcome == "retained", "{outcome}");
+        }
+        let summary = verifier.summary(true);
+        assert_eq!(summary.status, combined.status);
+        let digest = combined.head_digest.expect("head");
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(summary.head_digest.as_deref(), Some(hex.as_str()));
+        let (later2, later2s, _) = signed(
+            &[32u8; 32],
+            2,
+            Some(sha256(&g)),
+            vec![op(device().0, Some(9))],
+        );
+        let second = replay
+            .ingest_candidate(&later2, &later2s, true, None)
+            .await
+            .unwrap();
+        assert!(matches!(second.outcome, Outcome::Retained));
+        let replayed = replay.status(&sx).await.unwrap().unwrap();
+        assert_eq!(replayed.status, "conflict");
+        assert!(replayed.handoff_digest.is_some());
+        assert_eq!(replayed.fork_seq, Some(2));
+        assert!(replayed.evidence_count >= 2);
+        assert!(matches!(
+            replay.authority_snapshot(&sx, 1, true).await.unwrap(),
+            Authority::None { .. }
+        ));
+        let kept = replay.public_history(&sx).await.unwrap().unwrap();
+        assert!(kept.handoff.is_some());
+        assert!(kept.evidence.iter().any(|r| r.unsigned == later));
+        assert!(kept.evidence.iter().any(|r| r.unsigned == later2));
         let back =
             sqlx::query("UPDATE native_authority_heads SET status = 'active' WHERE xid = $1")
                 .bind(sx.as_slice())
@@ -1866,17 +2113,39 @@ mod tests {
             .unwrap();
         assert_eq!(conflicted.status, "conflict");
         assert_eq!(conflicted.evidence_count, 2);
+        let before_hand = store.public_history(&cx).await.unwrap().unwrap();
+        let (hand3, hand3s) = handoff(&[33u8; 32], 3, sha256(&a), cx);
+        let frozen_hand = store
+            .ingest_candidate(&hand3, &hand3s, true, None)
+            .await
+            .unwrap();
+        assert!(matches!(
+            frozen_hand.outcome,
+            Outcome::Rejected(ref r) if r == "frozen"
+        ));
+        let after_hand = store.public_history(&cx).await.unwrap().unwrap();
+        assert_eq!(after_hand.chain.len(), before_hand.chain.len());
+        assert_eq!(after_hand.evidence.len(), before_hand.evidence.len());
+        assert_eq!(after_hand.head_digest, before_hand.head_digest);
+        assert!(after_hand.handoff.is_none());
+        let still = NativeAuthority::new(pool.clone())
+            .status(&cx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(still, conflicted);
 
         let px = [34u8; 32];
         let pin = store.install_pin(&px, 2, &[7u8; 32]).await.unwrap();
         assert!(matches!(pin.outcome, Outcome::Accepted));
+        let saved_pin = store.status(&px).await.unwrap().unwrap();
+        assert_eq!(saved_pin.pin, Some((2, [7u8; 32])));
         let pending = NativeAuthority::new(pool)
             .status(&px)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(pending.head_seq, 0);
-        assert_eq!(pending.pin.unwrap().0, 2);
+        assert_eq!(pending, saved_pin);
         let snap = store.authority_snapshot(&px, 1, true).await.unwrap();
         assert!(matches!(snap, Authority::None { reason, .. } if reason == "pin-pending"));
     }
@@ -2024,12 +2293,28 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(modes, 1);
+            let heads: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*)::bigint FROM native_authority_heads WHERE xid = $1",
+            )
+            .bind(xid.as_slice())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let attempts: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*)::bigint FROM native_authority_attempts WHERE xid = $1",
+            )
+            .bind(xid.as_slice())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
             match mode.as_str() {
                 "hosted" => {
                     assert!(account.is_ok());
                     assert!(matches!(native.unwrap().outcome, Outcome::Refused(_)));
                     assert_eq!(natives, 0);
                     assert_eq!(accounts, 1);
+                    assert_eq!(heads, 0);
+                    assert_eq!(attempts, 0);
                 }
                 "native-v2" => {
                     assert!(account.is_err());
@@ -2037,7 +2322,10 @@ mod tests {
                         native.unwrap().outcome,
                         Outcome::Accepted | Outcome::Conflict
                     ));
+                    assert_eq!(natives, 1);
                     assert_eq!(accounts, 0);
+                    assert_eq!(heads, 1);
+                    assert_eq!(attempts, 0);
                 }
                 other => panic!("unexpected mode {other}"),
             }
@@ -2091,7 +2379,7 @@ mod tests {
             "CREATE FUNCTION natest_fail_seq2() RETURNS trigger LANGUAGE plpgsql AS $$
              BEGIN
                IF NEW.seq = 2 THEN
-                 RAISE EXCEPTION 'natest fail';
+                 RAISE EXCEPTION 'natest fail at commit';
                END IF;
                RETURN NEW;
              END $$",
@@ -2100,7 +2388,9 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "CREATE TRIGGER natest_fail_seq2 BEFORE INSERT ON native_authority_records
+            "CREATE CONSTRAINT TRIGGER natest_fail_seq2
+             AFTER INSERT ON native_authority_records
+             DEFERRABLE INITIALLY DEFERRED
              FOR EACH ROW EXECUTE FUNCTION natest_fail_seq2()",
         )
         .execute(&pool)
@@ -2108,8 +2398,9 @@ mod tests {
         .unwrap();
         let prev = sha256(&good);
         let (next, next_s, _) = signed(&[121u8; 32], 2, Some(prev), vec![]);
+        let fail_key = [8u8; 16];
         let err = store
-            .ingest_candidate(&next, &next_s, true, None)
+            .ingest_candidate(&next, &next_s, true, Some(&fail_key))
             .await
             .unwrap_err();
         assert!(matches!(err, StoreError::Sql(_)));
@@ -2118,6 +2409,14 @@ mod tests {
         let history = store.public_history(&xid2).await.unwrap().unwrap();
         assert_eq!(history.chain.len(), 1);
         assert_eq!(history.chain[0].unsigned, good);
+        let failed_attempts: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM native_authority_attempts WHERE idem_key = $1",
+        )
+        .bind(fail_key.as_slice())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(failed_attempts, 0);
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -2129,12 +2428,27 @@ mod tests {
             .ingest_candidate(&genesis, &sigs, true, None)
             .await
             .unwrap();
+        let head_before = store.status(&xid).await.unwrap().unwrap();
+        let hist_before = store.public_history(&xid).await.unwrap().unwrap();
         let refused = store.install_pin(&xid, 2, &[1u8; 32]).await.unwrap();
         assert!(matches!(
             refused.outcome,
             Outcome::Rejected(ref r) if r == "pin-install-nonempty"
         ));
-        assert!(store.status(&xid).await.unwrap().unwrap().pin.is_none());
+        assert_eq!(store.status(&xid).await.unwrap().unwrap(), head_before);
+        let hist_after = store.public_history(&xid).await.unwrap().unwrap();
+        assert_eq!(hist_after.chain.len(), hist_before.chain.len());
+        assert_eq!(hist_after.chain[0].unsigned, hist_before.chain[0].unsigned);
+        assert_eq!(
+            hist_after.chain[0].sigs[0].alg,
+            hist_before.chain[0].sigs[0].alg
+        );
+        assert_eq!(
+            hist_after.chain[0].sigs[0].sig,
+            hist_before.chain[0].sigs[0].sig
+        );
+        assert!(hist_after.handoff.is_none());
+        assert!(hist_after.evidence.is_empty());
 
         let (stray, stray_s, stray_x) = signed(&[132u8; 32], 1, None, vec![]);
         let first = store.install_pin(&stray_x, 1, &[2u8; 32]).await.unwrap();
@@ -2173,33 +2487,32 @@ mod tests {
                 .is_empty()
         );
 
-        let pinned = [133u8; 32];
-        let (ok, ok_s, ok_x) = signed(&pinned, 1, None, vec![]);
-        assert_eq!(
-            ok_x,
-            xid_for_ed25519(
-                &ed25519_dalek::SigningKey::from_bytes(&pinned)
-                    .verifying_key()
-                    .to_bytes()
-            )
-        );
-        let digest = sha256(&ok);
-        store.install_pin(&ok_x, 1, &digest).await.unwrap();
-        let mut bad_sig = ok_s.clone();
-        bad_sig[0].sig[0] ^= 1;
-        let run_bad: [(&[u8], &[RawSig]); 1] = [(&ok, &bad_sig)];
+        let bad_sig_secret = [170u8; 32];
+        let (r1, s1, x_sig) = signed(&bad_sig_secret, 1, None, vec![]);
+        let (r2, mut s2, _) = signed(&bad_sig_secret, 2, Some(sha256(&r1)), vec![]);
+        s2[0].sig[0] ^= 1;
+        let (r3, s3, _) = signed(&bad_sig_secret, 3, Some(sha256(&r2)), vec![]);
+        store.install_pin(&x_sig, 3, &sha256(&r3)).await.unwrap();
+        let run_bad: [(&[u8], &[RawSig]); 3] = [(&r1, &s1), (&r2, &s2), (&r3, &s3)];
         let got = store
-            .ingest_pinned_run(&ok_x, &run_bad, true, None, &RunLimits::default())
+            .ingest_pinned_run(&x_sig, &run_bad, true, None, &RunLimits::default())
             .await
             .unwrap();
         assert!(matches!(got.outcome, Outcome::Rejected(_)));
 
-        let other = [134u8; 32];
-        let (g2, s2, x2) = signed(&other, 1, None, vec![]);
-        let digest2 = sha256(&g2);
-        store.install_pin(&x2, 2, &digest2).await.unwrap();
-        let (linked, linked_s, _) = signed(&other, 2, Some([9u8; 32]), vec![]);
-        let run_link: [(&[u8], &[RawSig]); 2] = [(&g2, &s2), (&linked, &linked_s)];
+        let link_secret = [171u8; 32];
+        let (g2, s2, x2) = signed(&link_secret, 1, None, vec![]);
+        let (linked, linked_s, _) = signed(&link_secret, 2, Some([9u8; 32]), vec![]);
+        let (final_link, final_link_s, _) = signed(&link_secret, 3, Some(sha256(&linked)), vec![]);
+        store
+            .install_pin(&x2, 3, &sha256(&final_link))
+            .await
+            .unwrap();
+        let run_link: [(&[u8], &[RawSig]); 3] = [
+            (&g2, &s2),
+            (&linked, &linked_s),
+            (&final_link, &final_link_s),
+        ];
         let unlinked = store
             .ingest_pinned_run(&x2, &run_link, true, None, &RunLimits::default())
             .await
@@ -2209,32 +2522,41 @@ mod tests {
             Outcome::Unlinked | Outcome::Rejected(_)
         ));
 
-        let committed = commit_next(&[135u8; 32]);
-        let (g3, s3, x3) = signed_next(&[136u8; 32], committed, vec![]);
-        let wrong = signed(&[136u8; 32], 2, Some(sha256(&g3)), vec![]);
-        store.install_pin(&x3, 2, &sha256(&wrong.0)).await.unwrap();
-        let run_commit: [(&[u8], &[RawSig]); 2] = [(&g3, &s3), (&wrong.0, &wrong.1)];
+        let commit_secret = [172u8; 32];
+        let (g3, s3, x3) = signed(&commit_secret, 1, None, vec![]);
+        let (middle, middle_s, _) =
+            signed_next(&commit_secret, 2, Some(sha256(&g3)), [1u8; 32], vec![]);
+        let (final_commit, final_commit_s, _) =
+            signed(&commit_secret, 3, Some(sha256(&middle)), vec![]);
+        store
+            .install_pin(&x3, 3, &sha256(&final_commit))
+            .await
+            .unwrap();
+        let run_commit: [(&[u8], &[RawSig]); 3] = [
+            (&g3, &s3),
+            (&middle, &middle_s),
+            (&final_commit, &final_commit_s),
+        ];
         let broken = store
             .ingest_pinned_run(&x3, &run_commit, true, None, &RunLimits::default())
             .await
             .unwrap();
         assert!(matches!(broken.outcome, Outcome::Rejected(_)));
-        for xid in [ok_x, x2, x3] {
+        for xid in [x_sig, x2, x3] {
+            let rows: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*)::bigint FROM native_authority_records WHERE xid = $1",
+            )
+            .bind(xid.as_slice())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(rows, 0);
             let head = store.status(&xid).await.unwrap().unwrap();
             assert_eq!(head.head_seq, 0);
             assert!(matches!(
                 store.authority_snapshot(&xid, 1, true).await.unwrap(),
                 Authority::None { .. }
             ));
-            assert!(
-                store
-                    .public_history(&xid)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .chain
-                    .is_empty()
-            );
         }
     }
 
@@ -2404,8 +2726,13 @@ mod tests {
             .unwrap();
         let history = store.public_history(&xid).await.unwrap().unwrap();
         assert_eq!(history.chain[0].unsigned, genesis);
+        assert_eq!(history.chain[0].sigs.len(), sigs.len());
+        assert_eq!(history.chain[0].sigs[0].alg, sigs[0].alg);
         assert_eq!(history.chain[0].sigs[0].sig, sigs[0].sig);
         assert_eq!(history.chain[1].unsigned, next);
+        assert_eq!(history.chain[1].sigs.len(), next_s.len());
+        assert_eq!(history.chain[1].sigs[0].alg, next_s[0].alg);
+        assert_eq!(history.chain[1].sigs[0].sig, next_s[0].sig);
         assert_eq!(history.head_digest, Some(sha256(&next)));
         let mut verifier = identikey_auth::native_state::NativeState::new();
         for rec in &history.chain {
@@ -2414,6 +2741,9 @@ mod tests {
         let summary = verifier.summary(true);
         assert_eq!(summary.status, history.status);
         assert_eq!(summary.head_seq, history.head_seq);
+        let digest = history.head_digest.expect("head");
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(summary.head_digest.as_deref(), Some(hex.as_str()));
         assert!(
             history
                 .head_operational
@@ -2600,30 +2930,39 @@ mod tests {
 
     #[test]
     fn table_names_stay_in_the_module() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = crate_dir.join("../..");
         let needles = [
             "authority_enrollments",
             "native_authority_heads",
             "native_authority_records",
             "native_authority_attempts",
         ];
-        let mut stack = vec![root.to_path_buf()];
+        let allowed = [
+            "native_authority.rs",
+            "0014_native_authority.sql",
+            "0015_native_authority_superseded_conflict.sql",
+        ];
+        let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap() {
                 let entry = entry.unwrap();
                 let path = entry.path();
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
                 if path.is_dir() {
+                    if name == "target" || name == "node_modules" || name.starts_with('.') {
+                        continue;
+                    }
                     stack.push(path);
+                    continue;
+                }
+                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+                if ext != "rs" && ext != "sql" {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap_or_default();
                 if needles.iter().any(|n| text.contains(n)) {
-                    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                    assert!(
-                        name == "native_authority.rs" || name == "0014_native_authority.sql",
-                        "{}",
-                        path.display()
-                    );
+                    assert!(allowed.contains(&name), "{}", path.display());
                 }
             }
         }
