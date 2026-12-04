@@ -260,6 +260,11 @@ Then, in one transaction at `READ COMMITTED` with
 | `duplicate` | none | unchanged |
 | `unlinked`, `rejected:*` | none; **roll back** | unchanged |
 
+A record after `superseded` is `rejected:frozen` and writes nothing.
+The verifier would store it as a rival and move the status to
+`conflict`. The head guard forbids leaving `superseded`, and a rival
+needs `fork_seq`, which that status cannot hold.
+
 10. For the three writing rows, take `summary(true)` and
     `summary(false)` from the changed verifier and write the head row
     from them. Insert the attempt row if a key was given. Commit.
@@ -393,7 +398,7 @@ twice give `duplicate` the second time.
 ## 8. Authority lookup
 
 ```rust
-authority_for_update(conn: &mut PgConnection, xid, now, classical_sound)
+authority_for_update(tx: &mut Transaction<'_, Postgres>, xid, now, classical_sound)
     -> Result<Authority, StoreError>
 
 enum Authority {
@@ -414,8 +419,8 @@ struct Operational {
 }
 ```
 
-It runs on the caller's connection, inside the caller's transaction,
-and fails with `StoreError::NoTransaction` if there is none. It does:
+It borrows the caller's `sqlx::Transaction`, so a fresh `BEGIN` is
+enough and a connection outside a transaction cannot call it. It does:
 
 1. `SELECT mode` from the enrollment. Absent is `Unknown`; `hosted` is
    `NotNative`.
@@ -629,7 +634,7 @@ authority_mode(xid) -> Option<Mode>                    // Hosted | NativeV2
 ingest_candidate(unsigned, sigs, classical_sound, key) -> Ingested
 ingest_pinned_run(xid, run, classical_sound, key, limits) -> Ingested
 install_pin(xid, seq, digest) -> PinOutcome
-authority_for_update(conn, xid, now, classical_sound) -> Authority
+authority_for_update(tx, xid, now, classical_sound) -> Authority
 authority_snapshot(xid, now, classical_sound) -> Authority
 public_history(xid) -> Option<PublicHistory>
 status(xid) -> Option<HeadStatus>
