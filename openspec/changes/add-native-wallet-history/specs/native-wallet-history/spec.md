@@ -4,7 +4,7 @@
 
 ### Requirement: A local genesis is a candidate
 
-The wallet SHALL store a genesis only after `NativeState::observe` accepts the exact bytes. That acceptance SHALL NOT mark the identity login-ready. With no committed document, freshness SHALL fail closed with no declared hosts, and the identity SHALL remain a candidate.
+The wallet SHALL store a genesis only after `NativeState::observe` accepts the exact bytes, and only when document bytes pass `document_projection` for that XID. That acceptance SHALL NOT mark the identity login-ready. Ordinary creation with no document SHALL leave `needs-genesis` and SHALL NOT write a history file. A history that already has no document SHALL stay a candidate: freshness SHALL fail closed with no declared hosts, and the wallet SHALL NOT rewrite that genesis or change its XID.
 
 #### Scenario: Crash between the two files
 
