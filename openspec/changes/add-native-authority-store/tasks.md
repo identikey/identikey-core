@@ -160,3 +160,14 @@ tests covered this list.
 - Protocol accessor for operational entries: follow-up in
   `identikey-protocol`.
 - Fold and living specs: the orchestrator.
+
+## Parent reconciliation after implementation round 2
+
+- [x] Replace cluster-wide lock-wait predicates with exact backend PID and
+  `pg_blocking_pids` assertions for each lookup/ingest pair. Each ingest uses
+  a dedicated single-connection test pool; the fresh-transaction case remains.
+- [x] Re-run the targeted lock-order test and the concurrent non-hybrid native
+  authority suite: 1 and 14 passed respectively. The unchanged 1,000-record
+  hybrid benchmark is not rerun for this test-only correction.
+- [ ] Fresh implementation round-3 recheck of this correction against r2's
+  sole remaining proof hole. Do not infer acceptance from passing tests.

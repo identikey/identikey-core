@@ -196,15 +196,6 @@ pub struct NativeAuthority {
 }
 
 impl NativeAuthority {
-    #[cfg(test)]
-    fn clone_pool(&self) -> Self {
-        Self {
-            pool: self.pool.clone(),
-        }
-    }
-}
-
-impl NativeAuthority {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -1713,47 +1704,38 @@ mod tests {
         )
     }
 
-    async fn wait_lock(pool: &PgPool, sql: &'static str) {
+    // A separate one-connection pool pins each ingest participant to a known
+    // backend, so unrelated parallel sqlx tests cannot satisfy our wait oracle.
+    async fn ingest_participant(pool: &PgPool) -> (NativeAuthority, i32) {
+        let participant = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&participant)
+            .await
+            .unwrap();
+        (NativeAuthority::new(participant), pid)
+    }
+
+    async fn wait_for_blocker(pool: &PgPool, waiter: i32, blocker: i32) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            let n: i64 = sqlx::query_scalar(sql).fetch_one(pool).await.unwrap();
-            if n >= 1 {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)
+                 AND $2 = ANY(pg_blocking_pids($1))",
+            )
+            .bind(waiter)
+            .bind(blocker)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if blocked {
                 return;
             }
             if std::time::Instant::now() > deadline {
-                panic!("timed out waiting for a lock");
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-        }
-    }
-
-    async fn wait_pid(pool: &PgPool, sql: &'static str) -> i32 {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let pid: Option<i32> = sqlx::query_scalar(sql).fetch_optional(pool).await.unwrap();
-            if let Some(pid) = pid {
-                return pid;
-            }
-            if std::time::Instant::now() > deadline {
-                panic!("timed out waiting for a backend");
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-        }
-    }
-
-    async fn wait_bound(pool: &PgPool, sql: &'static str, pid: i32) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let n: i64 = sqlx::query_scalar(sql)
-                .bind(pid)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-            if n >= 1 {
-                return;
-            }
-            if std::time::Instant::now() > deadline {
-                panic!("timed out waiting for the lookup lock");
+                panic!("backend {waiter} did not block on backend {blocker}");
             }
             tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }
@@ -1784,17 +1766,17 @@ mod tests {
             .await
             .unwrap();
         assert!(held.permits("ed25519", &device_pk, "auth", 10));
-        let revoking = store.clone_pool();
+        let hold_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *hold)
+            .await
+            .unwrap();
+        let (revoking, revoke_pid) = ingest_participant(&pool).await;
         let waiter = tokio::spawn(async move {
             revoking
                 .ingest_candidate(&drop, &drop_sigs, true, None)
                 .await
         });
-        wait_lock(
-            &pool,
-            "SELECT COUNT(*)::bigint FROM pg_locks WHERE NOT granted",
-        )
-        .await;
+        wait_for_blocker(&pool, revoke_pid, hold_pid).await;
         let seq: i64 =
             sqlx::query_scalar("SELECT head_seq FROM native_authority_heads WHERE xid = $1")
                 .bind(xid.as_slice())
@@ -1833,17 +1815,17 @@ mod tests {
             .await
             .unwrap();
         assert!(held_priv.permits("ed25519", &priv_pk, "auth", 10));
-        let narrowing = store.clone_pool();
+        let hold_priv_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *hold_priv)
+            .await
+            .unwrap();
+        let (narrowing, narrow_pid) = ingest_participant(&pool).await;
         let priv_waiter = tokio::spawn(async move {
             narrowing
                 .ingest_candidate(&narrow, &narrow_s, true, None)
                 .await
         });
-        wait_lock(
-            &pool,
-            "SELECT COUNT(*)::bigint FROM pg_locks WHERE NOT granted",
-        )
-        .await;
+        wait_for_blocker(&pool, narrow_pid, hold_priv_pid).await;
         let seq: i64 =
             sqlx::query_scalar("SELECT head_seq FROM native_authority_heads WHERE xid = $1")
                 .bind(xidp.as_slice())
@@ -1903,30 +1885,26 @@ mod tests {
             .execute(&mut *holder)
             .await
             .unwrap();
-        let writing_store = store.clone_pool();
+        let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *holder)
+            .await
+            .unwrap();
+        let (writing_store, ingest_pid) = ingest_participant(&pool).await;
         let writing = tokio::spawn(async move {
             writing_store
                 .ingest_candidate(&no_auth, &no_auth_sigs, true, None)
                 .await
         });
-        let ingest_pid: i32 = wait_pid(
-            &pool,
-            "SELECT pid FROM pg_locks \
-             WHERE locktype = 'advisory' AND classid = 0 AND objid = 740740 AND NOT granted \
-             LIMIT 1",
-        )
-        .await;
+        wait_for_blocker(&pool, ingest_pid, holder_pid).await;
         let mut look = pool.begin().await.unwrap();
+        let lookup_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *look)
+            .await
+            .unwrap();
         let pending = tokio::spawn(async move {
             NativeAuthority::authority_for_update(&mut look, &xid2, 10, true).await
         });
-        wait_bound(
-            &pool,
-            "SELECT COUNT(*)::bigint FROM pg_locks \
-             WHERE NOT granted AND pid <> $1 AND locktype IN ('tuple', 'transactionid')",
-            ingest_pid,
-        )
-        .await;
+        wait_for_blocker(&pool, lookup_pid, ingest_pid).await;
         sqlx::query("SELECT pg_advisory_unlock(740740)")
             .execute(&mut *holder)
             .await
