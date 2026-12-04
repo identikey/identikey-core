@@ -169,5 +169,6 @@ tests covered this list.
 - [x] Re-run the targeted lock-order test and the concurrent non-hybrid native
   authority suite: 1 and 14 passed respectively. The unchanged 1,000-record
   hybrid benchmark is not rerun for this test-only correction.
-- [ ] Fresh implementation round-3 recheck of this correction against r2's
-  sole remaining proof hole. Do not infer acceptance from passing tests.
+- [x] Fresh implementation round-3 recheck accepted against `2b856a2`;
+  `reviews/2026-12-03-astra-impl-r3.md` independently verifies exact backend
+  blocking and reruns the targeted PostgreSQL test (1 passed).
