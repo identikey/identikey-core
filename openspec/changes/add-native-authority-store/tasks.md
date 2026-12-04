@@ -51,6 +51,10 @@
       and 14. No cache diff.
 - [x] Replay of 1,000 ML-DSA-87 records, measured around `replay` after
       the rows were loaded: 74,627 ms (`hybrid_policy_keeps_authority_and_replay_1000`).
+      That figure is ingest work under the head lock. Lookup does not
+      replay. quf.7 must admit or cheaply reject a candidate before
+      `ingest_candidate`. The store does not truncate or skip
+      verification to hide the cost.
 
 ### Postgres tests
 
@@ -67,8 +71,11 @@ tests covered this list.
 - [x] **restart**: ingest genesis and two successors; a new
       `NativeAuthority` over the same database gives the same status,
       head, pin, and authority, and accepts the next successor.
-- [x] **restart, each state**: the same for a superseded XID, a
-      conflicted XID, and a XID with a pending pin.
+- [x] **restart, each state**: status, head, pin, and authority survive
+      a new store for a superseded XID, a conflicted XID, and a pending
+      pin. A valid rival after `superseded` is retained, the head
+      becomes `conflict`, the handoff stays, and authority stays
+      absent. `superseded` cannot be updated back to `active`.
 - [x] **concurrent siblings**: two valid different successors at one
       sequence, submitted from two tasks at once, many rounds. Always
       exactly one `chain` row at that sequence, one `evidence` row,

@@ -100,9 +100,11 @@ Checks in the table:
 - a foreign key from `(xid, head_digest)` to the records table.
 
 The row is updated only by the ingest and pin transactions of section
-4. A trigger refuses `DELETE`, a lower `head_seq`, a change to a set
-`pin_seq` or `pin_digest`, and a move from `conflict` or `superseded`
-to any other status.
+4. A trigger refuses `DELETE`, a lower `head_seq`, and a change to a
+set `pin_seq` or `pin_digest`. `conflict` cannot leave `conflict`.
+`superseded` can become `conflict` when the verifier retains a rival,
+and cannot become `active`. Migration `0015` replaces the `0014`
+function in place so the applied checksum of `0014` stays valid.
 
 There is no policy column. `classical_sound` is never stored.
 
@@ -260,10 +262,11 @@ Then, in one transaction at `READ COMMITTED` with
 | `duplicate` | none | unchanged |
 | `unlinked`, `rejected:*` | none; **roll back** | unchanged |
 
-A record after `superseded` is `rejected:frozen` and writes nothing.
-The verifier would store it as a rival and move the status to
-`conflict`. The head guard forbids leaving `superseded`, and a rival
-needs `fork_seq`, which that status cannot hold.
+A valid rival after `superseded` is the verifier's `conflict` or
+`retained` outcome. The store keeps the handoff row, inserts the
+evidence row, and moves the head to `conflict` with `fork_seq` set.
+Both authority columns stay NULL. Replay of those rows reaches the
+same summary. The store does not rewrite that outcome as `frozen`.
 
 10. For the three writing rows, take `summary(true)` and
     `summary(false)` from the changed verifier and write the head row
@@ -286,6 +289,29 @@ and the sender should publish the earlier records first.
 The unique index on `(xid, seq)` for `chain` rows cannot fire under
 the lock. If it does, the transaction fails and nothing is stored. It
 is a second guard.
+
+Replay cost is the ingest's, not the lookup's. `authority_for_update`
+and `authority_snapshot` read the stored authority columns. They do
+not rebuild `NativeState`. One measurement, debug build, 1,000
+successive ML-DSA-87 records already in the table: `replay` took
+74,627 ms while the head row lock was held. A lookup does not pay
+that, so a login is not a 75 second replay.
+
+The cost is still a store fact. `ingest_candidate` is
+unauthenticated. A candidate for a XID that already has a long hybrid
+history forces that replay under `FOR UPDATE`. Concurrent lookups
+wait until the replay commits or until their own `lock_timeout`.
+Ingest's `lock_timeout` is one second and only bounds how long the
+ingest waits to acquire the lock. It does not bound how long the
+holder keeps it, and it does not bound the verifier's work.
+
+This store does not truncate history and does not skip verification
+to make that cheaper. Bounding admission is a quf.7 requirement:
+do not expose an unauthenticated ingest of an arbitrary candidate for
+a known XID until a rate limit, a quota, or a cheap rejection stands
+in front of `ingest_candidate`. quf.8 should set a `lock_timeout` on
+the caller's transaction so a lookup becomes `Busy` instead of waiting
+out a replay.
 
 **Durability.** The verifier contract says: store and flush, then
 answer. The commit with `synchronous_commit = on` is that flush, set in

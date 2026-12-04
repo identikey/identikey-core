@@ -1800,15 +1800,35 @@ mod tests {
         assert_eq!(head.status, "superseded");
         assert!(head.handoff_digest.is_some());
         let (later, laters, _) = signed(&[32u8; 32], 2, Some(sha256(&g)), vec![]);
-        let frozen = again
+        let rival = again
             .ingest_candidate(&later, &laters, true, None)
             .await
             .unwrap();
-        assert!(matches!(frozen.outcome, Outcome::Rejected(ref r) if r == "frozen"));
-        assert_eq!(
-            again.status(&sx).await.unwrap().unwrap().status,
-            "superseded"
-        );
+        assert!(matches!(
+            rival.outcome,
+            Outcome::Conflict | Outcome::Retained
+        ));
+        let head = again.status(&sx).await.unwrap().unwrap();
+        assert_eq!(head.status, "conflict");
+        assert!(head.handoff_digest.is_some());
+        assert_eq!(head.fork_seq, Some(2));
+        let history = again.public_history(&sx).await.unwrap().unwrap();
+        assert!(history.handoff.is_some());
+        assert!(history.evidence.iter().any(|r| r.unsigned == later));
+        assert!(matches!(
+            again.authority_snapshot(&sx, 1, true).await.unwrap(),
+            Authority::None { .. }
+        ));
+        let back =
+            sqlx::query("UPDATE native_authority_heads SET status = 'active' WHERE xid = $1")
+                .bind(sx.as_slice())
+                .execute(&pool)
+                .await
+                .unwrap_err();
+        let sqlx::Error::Database(db) = back else {
+            panic!("expected database error");
+        };
+        assert_eq!(db.code().as_deref(), Some("IKA02"));
 
         let (cg, cs, cx) = signed(&[33u8; 32], 1, None, vec![]);
         store.ingest_candidate(&cg, &cs, true, None).await.unwrap();
@@ -2697,13 +2717,6 @@ impl NativeAuthority {
             state.observe(&one.unsigned, &one.sigs, classical_sound)
         };
         let outcome = Outcome::parse(&verdict);
-        // A handoff freezes the head. The verifier reports a later record
-        // at the next sequence as a rival, which would leave `superseded`.
-        // The head guard forbids that, so the store refuses before writing.
-        if head.status == "superseded" && outcome.changes_state() {
-            tx.rollback().await?;
-            return Ok(rejected("frozen"));
-        }
         if !outcome.changes_state() {
             tx.rollback().await?;
             return Ok(Ingested {
