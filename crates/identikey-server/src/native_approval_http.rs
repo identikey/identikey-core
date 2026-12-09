@@ -550,6 +550,21 @@ async fn oidc_code_pkce_refresh_and_privacy(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refreshed}");
     assert_eq!(refreshed["error"], "invalid_grant");
+    assert_eq!(refreshed["error_description"], "unknown or revoked refresh token");
+    let (again_status, again, _) = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/token")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!(
+                "grant_type=refresh_token&refresh_token={refresh}&client_id=smoke"
+            )))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(again_status, status);
+    assert_eq!(again, refreshed);
 }
 
 #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
@@ -1043,4 +1058,149 @@ async fn redirect_uses_the_url_builder(pool: PgPool) {
     assert_eq!(parsed.query_pairs().find(|(k, _)| k == "tenant").unwrap().1, "1");
     assert_eq!(parsed.query_pairs().filter(|(k, _)| k == "code").count(), 1);
     assert_eq!(parsed.query_pairs().find(|(k, _)| k == "state").unwrap().1, "a+b&c#d");
+}
+
+async fn deny(world: &World, ticket: &Ticket) -> (StatusCode, Value) {
+    let (status, json, _) = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/deny")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {}", ticket.app_secret))
+            .body(Body::from(format!(r#"{{"tkt":"{}"}}"#, ticket.tkt)))
+            .unwrap(),
+    )
+    .await;
+    (status, json)
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn deny_is_one_transition_and_terminals_stay(pool: PgPool) {
+    let world = world(pool).await;
+    let ticket = mint(&world, world.xid).await;
+    let (status, json) = deny(&world, &ticket).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["state"], "denied");
+    let ticket_state: String = sqlx::query_scalar("SELECT state FROM native_approval_tickets")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(ticket_state, "cancelled");
+    let (again, json) = deny(&world, &ticket).await;
+    assert_eq!(again, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"], "terminal");
+
+    let ticket = mint(&world, world.xid).await;
+    let (req, cookie) = create_first_party(&world).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    let view = ticket_json(&world, &ticket).await;
+    let transcript = transcript_from(&view, world.xid, world.head, world.device, None);
+    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    let (status, json) = deny(&world, &ticket).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (approved, body) = approve(&world, &ticket, &transcript).await;
+    assert_eq!(approved, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "denied");
+    let (completed, body, _) = complete(&world, &req, &cookie).await;
+    assert_eq!(completed, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "denied");
+    let raw = URL_SAFE_NO_PAD.decode(&req).unwrap();
+    let request_state: String = sqlx::query_scalar(
+        "SELECT state FROM native_approval_requests WHERE req = $1",
+    )
+    .bind(&raw)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(request_state, "denied");
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn cross_site_browser_calls_are_refused(pool: PgPool) {
+    let world = world(pool).await;
+    let (req, cookie) = create_first_party(&world).await;
+    let (status, json, _) = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/status")
+            .header("content-type", "application/json")
+            .header("cookie", &cookie)
+            .header("sec-fetch-site", "cross-site")
+            .body(Body::from(format!(r#"{{"req":"{req}"}}"#)))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error"], "cross-site");
+    let (status, json, _) = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/status")
+            .header("content-type", "application/json")
+            .header("cookie", &cookie)
+            .header("origin", "https://evil.example")
+            .body(Body::from(format!(r#"{{"req":"{req}"}}"#)))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    let (status, json, _) = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/status")
+            .header("content-type", "application/json")
+            .header("cookie", &cookie)
+            .header("sec-fetch-site", "same-origin")
+            .header("origin", "http://127.0.0.1:8080")
+            .body(Body::from(format!(r#"{{"req":"{req}"}}"#)))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["state"], "created");
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn native_account_page_refuses_framing(pool: PgPool) {
+    let world = world(pool).await;
+    let ticket = mint(&world, world.xid).await;
+    let (req, cookie) = create_first_party(&world).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    let view = ticket_json(&world, &ticket).await;
+    let transcript = transcript_from(&view, world.xid, world.head, world.device, None);
+    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    let (status, _, set_cookie) = complete(&world, &req, &cookie).await;
+    assert_eq!(status, StatusCode::OK);
+    let response = world
+        .app
+        .oneshot(
+            Request::builder()
+                .uri("/account")
+                .header("cookie", cookie_pair(&set_cookie))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let csp = response
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    assert_eq!(
+        response.headers().get(header::X_FRAME_OPTIONS).and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    let html = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(html.contains("Custody: only you, no recovery."));
+    assert!(!html.contains("<script"));
 }

@@ -783,13 +783,13 @@ impl Provider {
         ensure_grant(&client, GRANT_REFRESH_TOKEN)?;
         if let Some(id) = grant.provenance {
             let check = self.native_recheck.lock().ok().and_then(|slot| slot.clone());
-            if let Some(check) = check {
-                if !check(id).await {
-                    let _ = self.revoke(presented).await;
-                    return Err(OidcError::invalid_grant(
-                        "approving key is no longer authorized",
-                    ));
-                }
+            let still_authorized = match check {
+                Some(check) => check(id).await,
+                None => false,
+            };
+            if !still_authorized {
+                let _ = self.revoke(presented).await;
+                return Err(OidcError::invalid_grant("unknown or revoked refresh token"));
             }
         }
         self.mint_tokens(

@@ -3,7 +3,7 @@
 -- Refresh sessions that point at a provenance row lose that pointer.
 
 BEGIN;
-UPDATE oidc_refresh_sessions SET provenance_id = NULL WHERE provenance_id IS NOT NULL;
+DELETE FROM oidc_refresh_sessions WHERE provenance_id IS NOT NULL;
 DELETE FROM native_approval_issued;
 DELETE FROM native_approval_provenance;
 DELETE FROM native_approval_requests;

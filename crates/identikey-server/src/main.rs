@@ -990,7 +990,16 @@ async fn account_page(State(state): State<AppState>, headers: HeaderMap) -> Resp
             if let Some(html) = native_approval::native_account_html(&state.store, xid).await {
                 return (
                     StatusCode::OK,
-                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    [
+                        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-store"),
+                        (header::X_FRAME_OPTIONS, "DENY"),
+                        (
+                            header::CONTENT_SECURITY_POLICY,
+                            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+                        ),
+                        (header::REFERRER_POLICY, "no-referrer"),
+                    ],
                     html,
                 )
                     .into_response();
@@ -2121,7 +2130,9 @@ async fn main() -> Result<(), BoxError> {
         now_override: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         fail_issue: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
-    if native_approval_on {
+    // The routes exist only when the flag is on. The recheck stays either
+    // way, so turning the flag off does not leave a native refresh running.
+    {
         let pool = store.pool().clone();
         let sessions = Arc::clone(&accounts);
         provider.set_native_recheck(Arc::new(move |id| {
@@ -2135,6 +2146,8 @@ async fn main() -> Result<(), BoxError> {
                 ok
             })
         }));
+    }
+    if native_approval_on {
         tracing::info!("native approval mounted at /native-approval");
     }
     axum::serve(

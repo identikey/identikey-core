@@ -304,6 +304,35 @@ fn is_lock_timeout(err: &sqlx::Error) -> bool {
         .is_some_and(|code| code == "55P03")
 }
 
+fn is_unique(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .and_then(|db| db.code())
+        .is_some_and(|code| code == "23505")
+}
+
+/// Browser calls accept a missing fetch metadata header (the app and curl).
+/// A present `Sec-Fetch-Site` must be `same-origin` or `none`. A present
+/// `Origin` must be this issuer.
+fn cross_site(headers: &HeaderMap, issuer: &str) -> Option<Response> {
+    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        if site != "same-origin" && site != "none" {
+            return Some(json_err(StatusCode::FORBIDDEN, "cross-site"));
+        }
+    }
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        let expected = url::Url::parse(issuer).ok().map(|url| url.origin());
+        let got = url::Url::parse(origin).ok().map(|url| url.origin());
+        if expected.is_none() || got != expected {
+            return Some(json_err(StatusCode::FORBIDDEN, "cross-site"));
+        }
+    }
+    None
+}
+
+fn terminal_request(state: &str) -> bool {
+    matches!(state, "denied" | "cancelled" | "expired" | "failed" | "completed")
+}
+
 /// Lock the XID value for this transaction, including when no authority row exists.
 async fn lock_xid(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, xid: &[u8; 32]) -> Result<(), Response> {
     let k1 = i32::from_be_bytes([xid[0], xid[1], xid[2], xid[3]]);
@@ -649,15 +678,20 @@ async fn approve(
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    let ticket: Option<(String, i64, i32, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+    let ticket: Option<(String, i64, i32, Vec<u8>, Vec<u8>)> = match sqlx::query_as(
         "SELECT state, exp, mismatch_count, app_secret_hash, xid
          FROM native_approval_tickets WHERE tkt = $1 FOR UPDATE",
     )
     .bind(&tkt)
     .fetch_optional(&mut *tx)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(row) => row,
+        Err(err) if is_lock_timeout(&err) => {
+            return json_err(StatusCode::SERVICE_UNAVAILABLE, "busy");
+        }
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
     let Some((state, exp, mismatches, hash, declared)) = ticket else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
@@ -955,36 +989,75 @@ async fn deny(
     if tkt.len() != 16 {
         return json_err(StatusCode::BAD_REQUEST, "malformed");
     }
-    let (state, _, _, _) = match load_ticket(svc.store.pool(), &tkt, &app_secret).await {
-        Ok(row) => row,
-        Err(resp) => return resp,
+    let mut tx = match svc.store.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let request_state: Option<String> = sqlx::query_scalar(
-        "SELECT state FROM native_approval_requests WHERE tkt = $1",
+    if sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(LOCK_TIMEOUT)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let ticket: Option<(String, Vec<u8>)> = match sqlx::query_as(
+        "SELECT state, app_secret_hash FROM native_approval_tickets WHERE tkt = $1 FOR UPDATE",
     )
     .bind(&tkt)
-    .fetch_optional(svc.store.pool())
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(row) => row,
+        Err(err) if is_lock_timeout(&err) => {
+            return json_err(StatusCode::SERVICE_UNAVAILABLE, "busy");
+        }
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let Some((state, hash)) = ticket else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    if hash.as_slice() != sha256(&app_secret).as_slice() {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    }
+    let request_state: Option<String> = sqlx::query_scalar(
+        "SELECT state FROM native_approval_requests WHERE tkt = $1 FOR UPDATE",
+    )
+    .bind(&tkt)
+    .fetch_optional(&mut *tx)
     .await
     .ok()
     .flatten();
-    let request_terminal = request_state.as_deref().is_some_and(|s| {
-        matches!(s, "denied" | "cancelled" | "expired" | "failed" | "completed")
-    });
-    if request_terminal || (request_state.is_none() && matches!(state.as_str(), "used" | "cancelled" | "expired")) {
+    if request_state.as_deref().is_some_and(terminal_request)
+        || (request_state.is_none() && matches!(state.as_str(), "used" | "cancelled" | "expired"))
+    {
         return json_err(StatusCode::CONFLICT, "terminal");
     }
-    let _ = sqlx::query("UPDATE native_approval_tickets SET state = 'cancelled' WHERE tkt = $1")
-        .bind(&tkt)
-        .execute(svc.store.pool())
-        .await;
-    if request_state.is_some() {
-        let _ = sqlx::query(
-            "UPDATE native_approval_requests SET state = 'denied'
-             WHERE tkt = $1 AND state IN ('attached', 'approved', 'created')",
-        )
-        .bind(&tkt)
-        .execute(svc.store.pool())
-        .await;
+    let ticket_updated = sqlx::query(
+        "UPDATE native_approval_tickets SET state = 'cancelled'
+         WHERE tkt = $1 AND state IN ('minted', 'claimed', 'attached')",
+    )
+    .bind(&tkt)
+    .execute(&mut *tx)
+    .await;
+    let Ok(ticket_updated) = ticket_updated else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let request_updated = sqlx::query(
+        "UPDATE native_approval_requests SET state = 'denied'
+         WHERE tkt = $1 AND state IN ('created', 'attached', 'approved')",
+    )
+    .bind(&tkt)
+    .execute(&mut *tx)
+    .await;
+    let Ok(request_updated) = request_updated else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if ticket_updated.rows_affected() == 0 && request_updated.rows_affected() == 0 {
+        return json_err(StatusCode::CONFLICT, "terminal");
+    }
+    if tx.commit().await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     Json(json!({ "state": "denied" })).into_response()
 }
@@ -1010,6 +1083,9 @@ async fn create_request(
         Ok(body) => body,
         Err(resp) => return resp,
     };
+    if let Some(resp) = cross_site(&headers, &svc.issuer) {
+        return resp;
+    }
     if body.purpose != PURPOSE_FIRST_PARTY
         || body.client_id.is_some()
         || body.redirect_uri.is_some()
@@ -1364,6 +1440,9 @@ async fn claim(
     if secret.len() != 32 {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     }
+    if let Some(resp) = cross_site(&headers, &svc.issuer) {
+        return resp;
+    }
     let (browser, fresh_cookie) = match cookie_secret(&headers) {
         Some(existing) => (existing, HeaderMap::new()),
         None => {
@@ -1389,16 +1468,31 @@ async fn claim(
         return json_err(StatusCode::CONFLICT, "expired");
     }
     if state != "minted" {
-        let _ = sqlx::query("UPDATE native_approval_tickets SET state = 'cancelled' WHERE tkt = $1")
-            .bind(&tkt)
-            .execute(svc.store.pool())
-            .await;
-        let _ = sqlx::query(
-            "UPDATE native_approval_requests SET state = 'cancelled' WHERE tkt = $1 AND state <> 'completed'",
+        if matches!(state.as_str(), "used" | "cancelled" | "expired") {
+            let code = if state == "expired" { "expired" } else { "cancelled" };
+            return json_err(StatusCode::CONFLICT, code);
+        }
+        let mut tx = match svc.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+        let ticket_updated = sqlx::query(
+            "UPDATE native_approval_tickets SET state = 'cancelled'
+             WHERE tkt = $1 AND state IN ('claimed', 'attached')",
         )
         .bind(&tkt)
-        .execute(svc.store.pool())
+        .execute(&mut *tx)
         .await;
+        let request_updated = sqlx::query(
+            "UPDATE native_approval_requests SET state = 'cancelled'
+             WHERE tkt = $1 AND state IN ('created', 'attached', 'approved')",
+        )
+        .bind(&tkt)
+        .execute(&mut *tx)
+        .await;
+        if ticket_updated.is_err() || request_updated.is_err() || tx.commit().await.is_err() {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
         return json_err(StatusCode::CONFLICT, "cancelled");
     }
     let bind = sha256(&browser);
@@ -1452,16 +1546,27 @@ fn classify_attach(
 }
 
 async fn cancel_ticket(pool: &sqlx::PgPool, tkt: &[u8]) -> Response {
-    let _ = sqlx::query("UPDATE native_approval_tickets SET state = 'cancelled' WHERE tkt = $1")
-        .bind(tkt)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query(
-        "UPDATE native_approval_requests SET state = 'cancelled' WHERE tkt = $1 AND state <> 'completed'",
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let ticket = sqlx::query(
+        "UPDATE native_approval_tickets SET state = 'cancelled'
+         WHERE tkt = $1 AND state IN ('minted', 'claimed', 'attached')",
     )
     .bind(tkt)
-    .execute(pool)
+    .execute(&mut *tx)
     .await;
+    let request = sqlx::query(
+        "UPDATE native_approval_requests SET state = 'cancelled'
+         WHERE tkt = $1 AND state IN ('created', 'attached', 'approved')",
+    )
+    .bind(tkt)
+    .execute(&mut *tx)
+    .await;
+    if ticket.is_err() || request.is_err() || tx.commit().await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     json_err(StatusCode::CONFLICT, "cancelled")
 }
 
@@ -1488,7 +1593,10 @@ async fn attach(
     };
     if attach_secret.len() != 32 {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
-    };
+    }
+    if let Some(resp) = cross_site(&headers, &svc.issuer) {
+        return resp;
+    }
     let ticket: Option<(String, Vec<u8>, Option<Vec<u8>>, i64, i64)> = sqlx::query_as(
         "SELECT state, attach_secret_hash, claimed_bind, exp, extract(epoch from created_at)::bigint
          FROM native_approval_tickets WHERE tkt = $1",
@@ -1533,10 +1641,22 @@ async fn attach(
         return cancel_ticket(svc.store.pool(), &tkt).await;
     }
     if state != "created" {
-        let _ = sqlx::query("UPDATE native_approval_requests SET state = 'cancelled' WHERE req = $1")
-            .bind(&req)
-            .execute(svc.store.pool())
-            .await;
+        if !matches!(state.as_str(), "attached" | "approved") {
+            return json_err(StatusCode::CONFLICT, state.as_str());
+        }
+        let updated = sqlx::query(
+            "UPDATE native_approval_requests SET state = 'cancelled', tkt = NULL
+             WHERE req = $1 AND state IN ('attached', 'approved')",
+        )
+        .bind(&req)
+        .execute(svc.store.pool())
+        .await;
+        let Ok(updated) = updated else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        if updated.rows_affected() != 1 {
+            return json_err(StatusCode::CONFLICT, "cancelled");
+        }
         return json_err(StatusCode::CONFLICT, "cancelled");
     }
     if ticket_state != "claimed" {
@@ -1551,6 +1671,24 @@ async fn attach(
         return json_err(StatusCode::CONFLICT, "expired");
     }
     let exp = (now + ATTACH_WINDOW).min(cap);
+    let mut tx = match svc.store.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    // One live request holds the ticket. Clear any previous holder first so
+    // the unique index does not turn a second attach into a 500.
+    if sqlx::query(
+        "UPDATE native_approval_requests SET tkt = NULL
+         WHERE tkt = $1 AND req <> $2 AND state NOT IN ('completed')",
+    )
+    .bind(&tkt)
+    .bind(&req)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     let updated = sqlx::query(
         "UPDATE native_approval_requests
          SET state = 'attached', tkt = $2, iat = $3, exp = $4
@@ -1560,20 +1698,31 @@ async fn attach(
     .bind(&tkt)
     .bind(now as i64)
     .bind(exp as i64)
-    .execute(svc.store.pool())
+    .execute(&mut *tx)
     .await;
-    let Ok(updated) = updated else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    if updated.rows_affected() != 1 {
-        return json_err(StatusCode::CONFLICT, "cancelled");
+    match updated {
+        Err(err) if is_unique(&err) => return json_err(StatusCode::CONFLICT, "cancelled"),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Ok(updated) if updated.rows_affected() != 1 => {
+            return json_err(StatusCode::CONFLICT, "cancelled");
+        }
+        Ok(_) => {}
     }
-    let _ = sqlx::query(
+    let ticket_updated = sqlx::query(
         "UPDATE native_approval_tickets SET state = 'attached' WHERE tkt = $1 AND state = 'claimed'",
     )
     .bind(&tkt)
-    .execute(svc.store.pool())
+    .execute(&mut *tx)
     .await;
+    let Ok(ticket_updated) = ticket_updated else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if ticket_updated.rows_affected() != 1 {
+        return json_err(StatusCode::CONFLICT, "cancelled");
+    }
+    if tx.commit().await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     Json(json!({ "state": "attached" })).into_response()
 }
 
@@ -1597,6 +1746,9 @@ async fn status(
     let Ok(req) = unb64(&body.req) else {
         return json_err(StatusCode::BAD_REQUEST, "malformed");
     };
+    if let Some(resp) = cross_site(&headers, &svc.issuer) {
+        return resp;
+    }
     let row: Option<(String, Vec<u8>)> = sqlx::query_as(
         "SELECT state, bind FROM native_approval_requests WHERE req = $1",
     )
@@ -1641,23 +1793,52 @@ async fn cancel(
     if bind.as_slice() != sha256(&browser).as_slice() {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     }
-    let _ = sqlx::query(
+    if let Some(resp) = cross_site(&headers, &svc.issuer) {
+        return resp;
+    }
+    let mut tx = match svc.store.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let state: Option<String> = sqlx::query_scalar(
+        "SELECT state FROM native_approval_requests WHERE req = $1 FOR UPDATE",
+    )
+    .bind(&req)
+    .fetch_optional(&mut *tx)
+    .await
+    .ok()
+    .flatten();
+    let Some(state) = state else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    if terminal_request(&state) {
+        return json_err(StatusCode::CONFLICT, &state);
+    }
+    let request_updated = sqlx::query(
         "UPDATE native_approval_requests SET state = 'cancelled'
-         WHERE req = $1 AND bind = $2 AND state NOT IN ('completed', 'failed')",
+         WHERE req = $1 AND bind = $2 AND state IN ('created', 'attached', 'approved')",
     )
     .bind(&req)
     .bind(sha256(&browser).as_slice())
-    .execute(svc.store.pool())
+    .execute(&mut *tx)
     .await;
-    let _ = sqlx::query(
+    let ticket_updated = sqlx::query(
         "UPDATE native_approval_tickets SET state = 'cancelled'
          WHERE tkt = (SELECT tkt FROM native_approval_requests WHERE req = $1 AND bind = $2)
-           AND state NOT IN ('used', 'expired')",
+           AND state IN ('minted', 'claimed', 'attached')",
     )
     .bind(&req)
     .bind(sha256(&browser).as_slice())
-    .execute(svc.store.pool())
+    .execute(&mut *tx)
     .await;
+    match (request_updated, ticket_updated) {
+        (Ok(request_updated), Ok(_)) if request_updated.rows_affected() == 1 => {}
+        (Ok(_), Ok(_)) => return json_err(StatusCode::CONFLICT, "cancelled"),
+        _ => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+    if tx.commit().await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     Json(json!({ "state": "cancelled" })).into_response()
 }
 
@@ -1693,6 +1874,9 @@ async fn complete(
     let Ok(req) = unb64(&body.req) else {
         return json_err(StatusCode::BAD_REQUEST, "malformed");
     };
+    if let Some(resp) = cross_site(&headers, &svc.issuer) {
+        return resp;
+    }
     let mut tx = match svc.store.pool().begin().await {
         Ok(tx) => tx,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -1701,15 +1885,20 @@ async fn complete(
         .bind(LOCK_TIMEOUT)
         .execute(&mut *tx)
         .await;
-    let row: Option<(String, Vec<u8>, Option<i64>, Option<Vec<u8>>, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>, Option<String>, Option<Vec<u8>>)> = sqlx::query_as(
+    let row: Option<(String, Vec<u8>, Option<i64>, Option<Vec<u8>>, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>, Option<String>, Option<Vec<u8>>)> = match sqlx::query_as(
         "SELECT state, bind, exp, xid, purpose, client_id, redirect_uri, code_challenge, scope, nonce, oauth_state, transcript, sig_alg, sig
          FROM native_approval_requests WHERE req = $1 FOR UPDATE",
     )
     .bind(&req)
     .fetch_optional(&mut *tx)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(row) => row,
+        Err(err) if is_lock_timeout(&err) => {
+            return json_err(StatusCode::SERVICE_UNAVAILABLE, "busy");
+        }
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
     let Some((state, bind, exp, xid, purpose, client_id, redirect, challenge, scope, nonce, oauth_state, transcript, _sig_alg, _sig)) = row else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
@@ -1793,25 +1982,31 @@ async fn complete(
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    if sqlx::query("UPDATE native_approval_requests SET state = 'completed' WHERE req = $1 AND state = 'approved'")
-        .bind(&req)
-        .execute(&mut *tx)
-        .await
-        .is_err()
-    {
+    let completed = sqlx::query(
+        "UPDATE native_approval_requests SET state = 'completed' WHERE req = $1 AND state = 'approved'",
+    )
+    .bind(&req)
+    .execute(&mut *tx)
+    .await;
+    let Ok(completed) = completed else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if completed.rows_affected() != 1 {
+        return json_err(StatusCode::CONFLICT, "not-approved");
     }
-    if sqlx::query(
+    let used = sqlx::query(
         "UPDATE native_approval_tickets SET state = 'used'
          WHERE tkt = (SELECT tkt FROM native_approval_requests WHERE req = $1)
            AND state = 'attached'",
     )
     .bind(&req)
     .execute(&mut *tx)
-    .await
-    .is_err()
-    {
+    .await;
+    let Ok(used) = used else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if used.rows_affected() != 1 {
+        return json_err(StatusCode::CONFLICT, "not-attached");
     }
     if tx.commit().await.is_err() {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -1866,12 +2061,7 @@ pub async fn native_account_html(store: &KeysStore, xid: Xid) -> Option<String> 
     };
     let mut keys = String::new();
     for op in operational {
-        keys.push_str(&format!(
-            "<li>{} {} ({})</li>",
-            op.alg,
-            b64(&op.key),
-            op.privileges.join(", ")
-        ));
+        keys.push_str(&render_key_line(&op.alg, &op.key, &op.privileges));
     }
     Some(format!(
         "<!doctype html><title>Your account — IdentiKey</title>\
@@ -1880,6 +2070,20 @@ pub async fn native_account_html(store: &KeysStore, xid: Xid) -> Option<String> 
          <p>This identity has no hosted signing key.</p>\
          <ul>{keys}</ul>"
     ))
+}
+
+fn render_key_line(alg: &str, key: &[u8], privileges: &[String]) -> String {
+    let privileges = privileges
+        .iter()
+        .map(|p| crate::pages::html_escape(p))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "<li>{} {} ({})</li>",
+        crate::pages::html_escape(alg),
+        crate::pages::html_escape(&b64(key)),
+        privileges
+    )
 }
 
 fn unix_now() -> u64 {
@@ -1927,8 +2131,17 @@ async fn load_history_dev(args: &[String]) -> Result<(), BoxError> {
 
 #[cfg(test)]
 mod attach_checks {
-    use super::{authority_refusal, classify_attach, sha256, text_ok, AttachFailure};
+    use super::{authority_refusal, classify_attach, render_key_line, sha256, text_ok, AttachFailure};
     use identikey_keys::native_authority::{Authority, Operational};
+
+    #[test]
+    fn account_html_escapes_a_hostile_alg() {
+        let html = render_key_line("<script>", b"<>", &["\"><img".into()]);
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(html.contains("&quot;&gt;&lt;img"));
+        assert!(!html.contains("<script>"));
+        assert!(!html.contains("<img"));
+    }
 
     #[test]
     fn a_wrong_secret_is_not_a_cancel_cause() {
