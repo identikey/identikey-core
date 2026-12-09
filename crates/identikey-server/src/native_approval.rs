@@ -365,12 +365,21 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-fn random(n: usize) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(n);
-    while buf.len() < n {
-        buf.extend_from_slice(Uuid::new_v4().as_bytes());
+fn same_bytes(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
     }
-    buf.truncate(n);
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+fn random(n: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; n];
+    let mut file = std::fs::File::open("/dev/urandom").expect("os random");
+    std::io::Read::read_exact(&mut file, &mut buf).expect("os random");
     buf
 }
 
@@ -529,7 +538,7 @@ async fn load_ticket(
     let Some((state, exp, mismatches, hash, xid)) = row else {
         return Err(json_err(StatusCode::UNAUTHORIZED, "bad-secret"));
     };
-    if hash.as_slice() != sha256(app_secret).as_slice() {
+    if !same_bytes(hash.as_slice(), &sha256(app_secret)) {
         return Err(json_err(StatusCode::UNAUTHORIZED, "bad-secret"));
     }
     let _ = xid;
@@ -666,6 +675,21 @@ async fn approve(
     let Ok(sig_bytes) = unb64(&body.sig) else {
         return json_err(StatusCode::BAD_REQUEST, "malformed");
     };
+    // The secret is checked before the row lock, so a caller who has only
+    // seen `tkt` cannot hold the connection in a lock wait.
+    let preview: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT app_secret_hash FROM native_approval_tickets WHERE tkt = $1",
+    )
+    .bind(&tkt)
+    .fetch_optional(svc.store.pool())
+    .await
+    .unwrap_or(None);
+    let Some(preview) = preview else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    if !same_bytes(&preview, &sha256(&app_secret)) {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    }
     let mut tx = match svc.store.pool().begin().await {
         Ok(tx) => tx,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -695,7 +719,7 @@ async fn approve(
     let Some((state, exp, mismatches, hash, declared)) = ticket else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
-    if hash.as_slice() != sha256(&app_secret).as_slice() {
+    if !same_bytes(hash.as_slice(), &sha256(&app_secret)) {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     }
     let now = svc.now();
@@ -1017,7 +1041,7 @@ async fn deny(
     let Some((state, hash)) = ticket else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
-    if hash.as_slice() != sha256(&app_secret).as_slice() {
+    if !same_bytes(hash.as_slice(), &sha256(&app_secret)) {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     }
     let request_state: Option<String> = sqlx::query_scalar(
@@ -1102,7 +1126,10 @@ async fn create_request(
         return json_err(StatusCode::TOO_MANY_REQUESTS, "rate-limited");
     }
     let (secret, set_cookie) = match cookie_secret(&headers) {
-        Some(existing) => (existing, HeaderMap::new()),
+        Some(existing) => {
+            let headers = set_bind_cookie(&existing);
+            (existing, headers)
+        }
         None => {
             let secret = random(32);
             let headers = set_bind_cookie(&secret);
@@ -1164,7 +1191,10 @@ pub async fn park_authorize(
     }
     let now = svc.now();
     let (secret, set_cookie) = match cookie_secret(headers) {
-        Some(existing) => (existing, HeaderMap::new()),
+        Some(existing) => {
+            let headers = set_bind_cookie(&existing);
+            (existing, headers)
+        }
         None => {
             let secret = random(32);
             (secret.clone(), set_bind_cookie(&secret))
@@ -1444,7 +1474,10 @@ async fn claim(
         return resp;
     }
     let (browser, fresh_cookie) = match cookie_secret(&headers) {
-        Some(existing) => (existing, HeaderMap::new()),
+        Some(existing) => {
+            let headers = set_bind_cookie(&existing);
+            (existing, headers)
+        }
         None => {
             let created = random(32);
             let headers = set_bind_cookie(&created);
@@ -1461,7 +1494,7 @@ async fn claim(
     let Some((state, hash, xid, exp)) = row else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
-    if hash.as_slice() != sha256(&secret).as_slice() {
+    if !same_bytes(hash.as_slice(), &sha256(&secret)) {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     }
     if (exp as u64) < svc.now() {
@@ -1531,15 +1564,15 @@ fn classify_attach(
     claimed_bind: Option<&[u8]>,
     request_bind: &[u8],
 ) -> Option<AttachFailure> {
-    if sha256(attach_secret).as_slice() != stored_secret_hash {
+    if !same_bytes(&sha256(attach_secret), stored_secret_hash) {
         return Some(AttachFailure::Secret);
     }
     let cookie_hash = sha256(cookie);
     match claimed_bind {
-        Some(claimed) if claimed == cookie_hash.as_slice() => {}
+        Some(claimed) if same_bytes(claimed, &cookie_hash) => {}
         _ => return Some(AttachFailure::ClaimCookie),
     }
-    if cookie_hash.as_slice() != request_bind {
+    if !same_bytes(&cookie_hash, request_bind) {
         return Some(AttachFailure::RequestBind);
     }
     None
@@ -1608,7 +1641,7 @@ async fn attach(
     let Some((ticket_state, secret_hash, claimed, ticket_exp, ticket_created)) = ticket else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
-    if sha256(&attach_secret).as_slice() != secret_hash.as_slice() {
+    if !same_bytes(&sha256(&attach_secret), &secret_hash) {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     }
     let request: Option<(String, Vec<u8>, i64)> = sqlx::query_as(
@@ -1622,8 +1655,8 @@ async fn attach(
     .await
     .unwrap_or(None);
     let Some((state, stored_bind, _created)) = request else {
-        let secret_ok = sha256(&attach_secret).as_slice() == secret_hash.as_slice();
-        let cookie_ok = claimed.as_deref() == Some(sha256(&browser).as_slice());
+        let secret_ok = same_bytes(&sha256(&attach_secret), &secret_hash);
+        let cookie_ok = claimed.as_deref().is_some_and(|claimed| same_bytes(claimed, &sha256(&browser)));
         if secret_ok && cookie_ok {
             return json_err(StatusCode::CONFLICT, "expired");
         }
@@ -1759,7 +1792,7 @@ async fn status(
     let Some((state, bind)) = row else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
-    if bind.as_slice() != sha256(&browser).as_slice() {
+    if !same_bytes(bind.as_slice(), &sha256(&browser)) {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     }
     Json(json!({ "state": state })).into_response()
@@ -1790,7 +1823,7 @@ async fn cancel(
     let Some(bind) = row else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
-    if bind.as_slice() != sha256(&browser).as_slice() {
+    if !same_bytes(bind.as_slice(), &sha256(&browser)) {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     }
     if let Some(resp) = cross_site(&headers, &svc.issuer) {
@@ -1902,7 +1935,7 @@ async fn complete(
     let Some((state, bind, exp, xid, purpose, client_id, redirect, challenge, scope, nonce, oauth_state, transcript, _sig_alg, _sig)) = row else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
-    if bind.as_slice() != sha256(&browser).as_slice() {
+    if !same_bytes(bind.as_slice(), &sha256(&browser)) {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     }
     if state == "completed" {
@@ -2015,12 +2048,16 @@ async fn complete(
     if svc.fail_issue.load(std::sync::atomic::Ordering::Relaxed) {
         return json_err(StatusCode::CONFLICT, "start-again");
     }
+    let replacement = set_bind_cookie(&random(32));
     if purpose == PURPOSE_FIRST_PARTY {
         let Ok(token) = svc.accounts.issue_with(xid, Some(id)) else {
             return json_err(StatusCode::CONFLICT, "start-again");
         };
         let mut headers = HeaderMap::new();
         headers.insert(header::SET_COOKIE, crate::account::set_cookie(&token, true));
+        if let Some(bind) = replacement.get(header::SET_COOKIE) {
+            headers.append(header::SET_COOKIE, bind.clone());
+        }
         return (headers, Json(json!({ "state": "completed", "session": true }))).into_response();
     }
     let pending = PendingAuthorization {
@@ -2044,7 +2081,9 @@ async fn complete(
             let Ok(url) = approval_redirect(&pending.redirect_uri, &code, pending.state.as_deref()) else {
                 return json_err(StatusCode::CONFLICT, "start-again");
             };
-            Json(json!({ "state": "completed", "redirect": url })).into_response()
+            let mut response = Json(json!({ "state": "completed", "redirect": url })).into_response();
+            response.headers_mut().extend(replacement.clone());
+            response
         }
         Err(_) => json_err(StatusCode::CONFLICT, "start-again"),
     }

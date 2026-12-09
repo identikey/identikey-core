@@ -127,15 +127,22 @@ echo "register a client with POST /register (loopback redirects only)"
 # intentional.agency on this machine. The secret is the one already in
 # that app's env (IDENTIKEY_CLIENT_SECRET). An empty value stops here
 # rather than minting a second secret. Pairwise sector is the redirect host.
-secret="${IDENTIKEY_CLIENT_SECRET:-}"
-if [[ -z "$secret" ]]; then
+# IDENTIKEY_SKIP_REGISTER=1 leaves the service running and skips this step.
+if [[ "${IDENTIKEY_SKIP_REGISTER:-}" == "1" ]]; then
+  echo "skipping client registration (IDENTIKEY_SKIP_REGISTER=1)"
+  exit 0
+fi
+if [[ -z "${IDENTIKEY_CLIENT_SECRET:-}" ]]; then
   echo "intentional.agency is not registered: IDENTIKEY_CLIENT_SECRET is empty." >&2
-  echo "Set it to the secret in the app's env and re-run. Do not mint a second secret." >&2
+  echo "Set it to the secret in the app's env and re-run, or set IDENTIKEY_SKIP_REGISTER=1." >&2
+  echo "Do not mint a second secret." >&2
   exit 1
 fi
 register_body="$(mktemp)"
-python3 - "$secret" >"$register_body" <<'PY'
-import json, sys
+cleanup() { rm -rf "$stage" "$payload"; rm -f "$register_body"; }
+trap cleanup EXIT
+python3 >"$register_body" <<'PY'
+import json, os
 print(json.dumps({
     "client_id": "intentional.agency",
     "client_name": "intentional.agency",
@@ -146,7 +153,7 @@ print(json.dumps({
     "subject_type": "pairwise",
     "sector_identifier": "127.0.0.1",
     "scope": "openid",
-    "client_secret": sys.argv[1],
+    "client_secret": os.environ["IDENTIKEY_CLIENT_SECRET"],
 }))
 PY
 code="$(curl -sS -o /dev/null -w '%{http_code}' \
