@@ -72,7 +72,12 @@
       (`stale_req_after_cookie_replacement_does_not_cancel_the_new_ticket`).
       A `created` request past its own `exp` does not attach
       (`created_request_past_its_exp_does_not_attach`). The attach page
-      polls status and completes a first-party sign-in
+      names `finish`, then `/native-approval/status` before
+      `/native-approval/complete`, and `finish(created.req)`. That test
+      is a substring check of the page source. It then drives status
+      and complete over HTTP itself. It does not run the page script,
+      does not prove a browser polls, and does not prove a thrown
+      complete retries
       (`attach_page_finishes_a_first_party_sign_in`). The parked cap
       ignores expired `created` rows and a limiter store error is 503
       (`parked_requests_are_capped_per_source`). `busy`, `not-attached`,

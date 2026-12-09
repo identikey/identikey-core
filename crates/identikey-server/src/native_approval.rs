@@ -338,6 +338,16 @@ fn is_unique(err: &sqlx::Error) -> bool {
         .is_some_and(|code| code == "23505")
 }
 
+/// A lock wait or a deadlock is `503 busy`. Any other store error is 500.
+/// Neither is `bad-secret`: that code makes the page drop a live sign-in.
+fn store_err(err: &sqlx::Error) -> Response {
+    if is_lock_timeout(err) {
+        json_err(StatusCode::SERVICE_UNAVAILABLE, "busy")
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    }
+}
+
 /// The six browser calls require `Sec-Fetch-Site: same-origin` or an
 /// `Origin` equal to this issuer. A call with neither is refused. The
 /// desktop app does not call these routes.
@@ -510,11 +520,8 @@ async fn mint(
         return json_err(StatusCode::BAD_REQUEST, "malformed");
     };
     let now = svc.now();
-    if admit(svc.store.pool(), &source_of(peer), now)
-        .await
-        .is_err()
-    {
-        return json_err(StatusCode::TOO_MANY_REQUESTS, "rate-limited");
+    if let Err(resp) = admit(svc.store.pool(), &source_of(peer), now).await {
+        return resp;
     }
     let tkt = random(16);
     let app_secret = random(32);
@@ -610,14 +617,17 @@ async fn read_ticket(
         }
         state = "expired".into();
     }
-    let row: Option<(String, String, Vec<u8>, Vec<u8>, Vec<u8>, Option<i64>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>)> = sqlx::query_as(
+    let row: Result<Option<(String, String, Vec<u8>, Vec<u8>, Vec<u8>, Option<i64>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>)>, sqlx::Error> = sqlx::query_as(
         "SELECT state, purpose, srv, req, bind, iat, exp, client_id, redirect_uri, code_challenge, scope, nonce, rp_state
          FROM native_approval_requests WHERE tkt = $1",
     )
     .bind(&tkt)
     .fetch_optional(svc.store.pool())
-    .await
-    .unwrap_or(None);
+    .await;
+    let row = match row {
+        Ok(row) => row,
+        Err(err) => return store_err(&err),
+    };
     let Some((mut request_state, purpose, srv, req, bind, iat, request_exp, client_id, redirect, challenge, scope, nonce, rp_state)) = row else {
         return no_store(Json(json!({
             "ticket_state": state,
@@ -762,13 +772,16 @@ async fn approve(
     };
     // The secret is checked before the row lock, so a caller who has only
     // seen `tkt` cannot hold the connection in a lock wait.
-    let preview: Option<Vec<u8>> = sqlx::query_scalar(
+    let preview: Option<Vec<u8>> = match sqlx::query_scalar(
         "SELECT app_secret_hash FROM native_approval_tickets WHERE tkt = $1",
     )
     .bind(&tkt)
     .fetch_optional(svc.store.pool())
     .await
-    .unwrap_or(None);
+    {
+        Ok(row) => row,
+        Err(err) => return store_err(&err),
+    };
     let Some(preview) = preview else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
@@ -796,10 +809,7 @@ async fn approve(
     .await
     {
         Ok(row) => row,
-        Err(err) if is_lock_timeout(&err) => {
-            return json_err(StatusCode::SERVICE_UNAVAILABLE, "busy");
-        }
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => return store_err(&err),
     };
     let Some((state, exp, mismatches, attempts, hash, declared)) = ticket else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
@@ -811,21 +821,23 @@ async fn approve(
     // A stored approval, completion, denial, or failure is answered before
     // the ticket's own cancelled or expired state, and it does not count
     // toward the approve cap. A completed request keeps its 200 after `exp`.
-    if let Some(answer) = stored_approval_answer(&mut tx, &tkt, &transcript_bytes).await {
+    if let Some(answer) = stored_approval_answer(&mut tx, &tkt, &transcript_bytes, now).await {
         return answer;
     };
     if state == "cancelled" {
         return json_err(StatusCode::CONFLICT, "cancelled");
     }
     if state == "attached" {
-        let window: Option<i64> = sqlx::query_scalar(
+        let window: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(
             "SELECT exp FROM native_approval_requests WHERE tkt = $1 AND state IN ('attached', 'approved')",
         )
         .bind(&tkt)
         .fetch_optional(&mut *tx)
-        .await
-        .ok()
-        .flatten();
+        .await;
+    let window = match window {
+        Ok(row) => row,
+        Err(err) => return store_err(&err),
+    };
         if let Some(window) = window {
             if (window as u64) < now {
                 let request = sqlx::query(
@@ -939,11 +951,12 @@ async fn approve(
     .bind(xid_bytes.as_slice())
     .execute(&mut *tx)
     .await;
-    let Ok(updated) = updated else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let updated = match updated {
+        Ok(updated) => updated,
+        Err(err) => return store_err(&err),
     };
     if updated.rows_affected() == 0 {
-        if let Some(answer) = stored_approval_answer(&mut tx, &tkt, &transcript_bytes).await {
+        if let Some(answer) = stored_approval_answer(&mut tx, &tkt, &transcript_bytes, now).await {
             return answer;
         }
         return json_err(StatusCode::CONFLICT, "not-attached");
@@ -980,16 +993,18 @@ async fn load_attached(
     .bind(tkt)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    .map_err(|err| store_err(&err))?;
     let Some((req, purpose, srv, bind, iat, exp, client_id, redirect_uri, code_challenge, scope, nonce, rp_state)) = row else {
-        let other: Option<String> = sqlx::query_scalar(
+        let other: Option<String> = match sqlx::query_scalar(
             "SELECT state FROM native_approval_requests WHERE tkt = $1",
         )
         .bind(tkt)
         .fetch_optional(&mut **tx)
         .await
-        .ok()
-        .flatten();
+        {
+            Ok(row) => row,
+            Err(err) => return Err(store_err(&err)),
+        };
         let code = match other.as_deref() {
             Some("cancelled") | None => "cancelled",
             Some("expired") => "expired",
@@ -1041,6 +1056,100 @@ fn fields_match(issuer: &str, transcript: &ApprovalTranscript, stored: &Attached
     }
 }
 
+/// Ticket, secret, transcript, and signature checks for issuer-sync (quf.7).
+/// A match returns the XID, authority state, and key. Every failure is
+/// `None`. This reads two rows and writes nothing: no lock, no counter.
+pub struct SyncProof {
+    pub xid: [u8; 32],
+    pub authority_state: Vec<u8>,
+    pub key_alg: String,
+    pub key_bytes: Vec<u8>,
+}
+
+pub async fn sync_proof(
+    pool: &sqlx::PgPool,
+    issuer: &str,
+    tkt: &[u8],
+    app_secret: &[u8],
+    transcript_bytes: &[u8],
+    sig_bytes: &[u8],
+    now: u64,
+) -> Option<SyncProof> {
+    let ticket: Option<(String, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+        "SELECT state, app_secret_hash, xid FROM native_approval_tickets WHERE tkt = $1",
+    )
+    .bind(tkt)
+    .fetch_optional(pool)
+    .await
+    .ok()?;
+    let (ticket_state, hash, declared) = ticket?;
+    if ticket_state != "attached" || !same_bytes(hash.as_slice(), &sha256(app_secret)) {
+        return None;
+    }
+    let row: Option<(
+        Vec<u8>,
+        String,
+        Vec<u8>,
+        Vec<u8>,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<Vec<u8>>,
+        String,
+    )> = sqlx::query_as(
+        "SELECT req, purpose, srv, bind, iat, exp, client_id, redirect_uri, code_challenge, scope, nonce, rp_state, state
+         FROM native_approval_requests WHERE tkt = $1",
+    )
+    .bind(tkt)
+    .fetch_optional(pool)
+    .await
+    .ok()?;
+    let (req, purpose, srv, bind, iat, exp, client_id, redirect_uri, code_challenge, scope, nonce, rp_state, request_state) = row?;
+    if request_state != "attached" || exp < now as i64 {
+        return None;
+    }
+    let stored = Attached {
+        req,
+        purpose,
+        srv,
+        bind,
+        iat,
+        exp,
+        client_id,
+        redirect_uri,
+        code_challenge,
+        scope,
+        nonce,
+        rp_state,
+    };
+    let transcript = ApprovalTranscript::from_bytes(transcript_bytes).ok()?;
+    if !fields_match(issuer, &transcript, &stored, tkt) {
+        return None;
+    }
+    if transcript.xid.as_slice() != declared.as_slice() {
+        return None;
+    }
+    let signature = match transcript.key.alg_tag() {
+        "ml-dsa-87" => ApprovalSignature::MlDsa87(sig_bytes.to_vec()),
+        other => {
+            let alg = ClassicalAlg::from_tag(other).ok()?;
+            ApprovalSignature::Classical(ClassicalSignature { alg, bytes: sig_bytes.to_vec() })
+        }
+    };
+    verify_approval(transcript_bytes, &signature).ok()?;
+    let xid: [u8; 32] = declared.as_slice().try_into().ok()?;
+    Some(SyncProof {
+        xid,
+        authority_state: transcript.authority_state.to_vec(),
+        key_alg: transcript.key.alg_tag().to_string(),
+        key_bytes: transcript.key.bytes().to_vec(),
+    })
+}
+
 async fn bump_mismatch(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     tkt: &[u8],
@@ -1087,17 +1196,24 @@ async fn stored_approval_answer(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tkt: &[u8],
     transcript: &[u8],
+    now: u64,
 ) -> Option<Response> {
-    let row: Option<(String, Option<Vec<u8>>)> = sqlx::query_as(
-        "SELECT state, transcript FROM native_approval_requests
+    let row: Option<(String, Option<Vec<u8>>, Option<i64>)> = match sqlx::query_as(
+        "SELECT state, transcript, exp FROM native_approval_requests
          WHERE tkt = $1 AND state IN ('approved', 'completed', 'failed', 'denied')",
     )
     .bind(tkt)
     .fetch_optional(&mut **tx)
     .await
-    .ok()
-    .flatten();
-    let (state, stored) = row?;
+    {
+        Ok(row) => row,
+        Err(err) => return Some(store_err(&err)),
+    };
+    let (state, stored, exp) = row?;
+    // A completed request keeps its 200 after `exp`. An approved one does not.
+    if state == "approved" && exp.unwrap_or(0) < now as i64 {
+        return None;
+    }
     Some(match state.as_str() {
         "approved" | "completed" if stored.as_deref() == Some(transcript) => {
             Json(json!({ "state": "approved" })).into_response()
@@ -1164,14 +1280,16 @@ async fn deny(
     if !same_bytes(hash.as_slice(), &sha256(&app_secret)) {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     }
-    let request_state: Option<String> = sqlx::query_scalar(
+    let request_state: Option<String> = match sqlx::query_scalar(
         "SELECT state FROM native_approval_requests WHERE tkt = $1 FOR UPDATE",
     )
     .bind(&tkt)
     .fetch_optional(&mut *tx)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(row) => row,
+        Err(err) => return store_err(&err),
+    };
     if request_state.as_deref().is_some_and(terminal_request)
         || (request_state.is_none() && matches!(state.as_str(), "used" | "cancelled" | "expired"))
     {
@@ -1375,7 +1493,10 @@ pub async fn park_authorize(
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    let mut response = page(wait_body(&svc.issuer, &b64(&req)), WAIT_SCRIPT);
+    let mut response = page(
+        wait_body(&svc.issuer, &b64(&req), Some(pending.client_id.as_str())),
+        WAIT_SCRIPT,
+    );
     response.headers_mut().extend(set_cookie);
     response
 }
@@ -1441,11 +1562,21 @@ async fn park_from_query(
 }
 
 const WAIT_SCRIPT: &str = r#"
-const req = document.getElementById('req').dataset.req;
-localStorage.setItem('identikey.native.req', req);
+const meta = document.getElementById('req');
+const req = meta.dataset.req;
+const clientId = meta.dataset.client || '';
+localStorage.setItem('identikey.native.req', JSON.stringify({ req: req, client_id: clientId }));
 const passkey = document.getElementById('passkey');
 passkey.search = location.search;
 function forget() { localStorage.removeItem('identikey.native.req'); }
+function say(code) {
+  if (code === 'bad-secret') return 'This browser is not the one that started the sign-in.';
+  if (code === 'expired') return 'This sign-in expired. Start again.';
+  if (code === 'start-again') return 'Start the sign-in again.';
+  if (code === 'already-completed') return 'This sign-in already finished.';
+  if (code === 'cancelled' || code === 'denied' || code === 'failed') return 'This sign-in stopped.';
+  return 'The sign-in did not finish.';
+}
 async function post(path, body) {
   const response = await fetch(path, {
     method: 'POST',
@@ -1470,18 +1601,20 @@ async function poll() {
   catch (e) { setTimeout(poll, 1000); return; }
   const msg = document.getElementById('msg');
   if (body.error === 'busy') { setTimeout(poll, 1000); return; }
-  if (body.error === 'bad-secret') { forget(); msg.textContent = body.error; return; }
+  if (body.error === 'bad-secret') { forget(); msg.textContent = say(body.error); return; }
   if (body.state === 'approved') {
-    const done = await post('/native-approval/complete', { req });
+    let done;
+    try { done = await post('/native-approval/complete', { req }); }
+    catch (e) { setTimeout(poll, 1000); return; }
     if (done.redirect) { forget(); location.href = done.redirect; return; }
     if (done.session) { forget(); location.href = '/account'; return; }
     if (done.error === 'busy') { setTimeout(poll, 1000); return; }
-    msg.textContent = done.error || 'The sign-in did not finish.';
+    msg.textContent = say(done.error);
     return;
   }
   if (body.error || (body.state && body.state !== 'created' && body.state !== 'attached')) {
     forget();
-    msg.textContent = body.error || body.state;
+    msg.textContent = say(body.error || body.state);
     return;
   }
   setTimeout(poll, 1000);
@@ -1496,6 +1629,23 @@ const msg = document.getElementById('msg');
 const who = document.getElementById('who');
 const dot = hash.indexOf('.');
 function forget() { localStorage.removeItem('identikey.native.req'); }
+function say(code) {
+  if (code === 'bad-secret') return 'This browser is not the one that started the sign-in.';
+  if (code === 'expired') return 'This sign-in expired. Start again.';
+  if (code === 'start-again') return 'Start the sign-in again.';
+  if (code === 'already-completed') return 'This sign-in already finished.';
+  if (code === 'cancelled' || code === 'denied' || code === 'failed') return 'This sign-in stopped.';
+  return 'The sign-in did not finish.';
+}
+function loadStored() {
+  const raw = localStorage.getItem('identikey.native.req');
+  if (!raw) return null;
+  try {
+    const stored = JSON.parse(raw);
+    if (stored && stored.req) return stored;
+  } catch (e) {}
+  return null;
+}
 async function post(path, body) {
   const response = await fetch(path, {
     method: 'POST',
@@ -1514,28 +1664,37 @@ if (dot < 1) {
     try { body = await post('/native-approval/status', { req }); }
     catch (e) { setTimeout(() => finish(req), 1000); return; }
     if (body.error === 'busy') { setTimeout(() => finish(req), 1000); return; }
-    if (body.error === 'bad-secret') { forget(); msg.textContent = body.error; return; }
+    if (body.error === 'bad-secret') { forget(); msg.textContent = say(body.error); return; }
     if (body.state === 'approved') {
-      const done = await post('/native-approval/complete', { req });
+      let done;
+      try { done = await post('/native-approval/complete', { req }); }
+      catch (e) { setTimeout(() => finish(req), 1000); return; }
       if (done.session || done.redirect) { forget(); location.href = done.redirect || '/account'; return; }
       if (done.error === 'busy') { setTimeout(() => finish(req), 1000); return; }
-      msg.textContent = done.error || 'The sign-in did not finish.';
+      if (done.error === 'start-again') {
+        msg.textContent = say('start-again');
+        document.getElementById('start').hidden = false;
+        return;
+      }
+      msg.textContent = say(done.error);
       return;
     }
     if (body.state && body.state !== 'created' && body.state !== 'attached') {
       forget();
-      msg.textContent = body.state;
+      if (body.state === 'start-again') document.getElementById('start').hidden = false;
+      msg.textContent = say(body.state);
       return;
     }
     setTimeout(() => finish(req), 1000);
   }
   async function offer() {
-    const req = localStorage.getItem('identikey.native.req');
-    if (!req) {
+    const stored = loadStored();
+    if (!stored) {
       msg.textContent = 'No sign-in is waiting in this browser.';
       document.getElementById('start').hidden = false;
       return;
     }
+    const req = stored.req;
     let body;
     try { body = await post('/native-approval/status', { req }); }
     catch (e) { setTimeout(offer, 1000); return; }
@@ -1546,6 +1705,7 @@ if (dot < 1) {
       return;
     }
     if (body.state !== 'created') { setTimeout(offer, 1000); return; }
+    if (stored.client_id) who.textContent = who.textContent + ' for ' + stored.client_id;
     document.getElementById('go').hidden = false;
   }
   document.getElementById('start').onclick = async () => {
@@ -1553,8 +1713,8 @@ if (dot < 1) {
     try {
       created = await post('/native-approval/requests', { purpose: 'first-party-session' });
     } catch (e) { setTimeout(() => document.getElementById('start').click(), 1000); return; }
-    if (!created.req) { msg.textContent = created.error || 'Could not start.'; return; }
-    localStorage.setItem('identikey.native.req', created.req);
+    if (!created.req) { msg.textContent = say(created.error); return; }
+    localStorage.setItem('identikey.native.req', JSON.stringify({ req: created.req, client_id: '' }));
     document.getElementById('start').hidden = true;
     document.getElementById('go').hidden = false;
     finish(created.req);
@@ -1562,20 +1722,24 @@ if (dot < 1) {
   document.getElementById('go').onclick = async () => {
     const button = document.getElementById('go');
     button.disabled = true;
-    const req = localStorage.getItem('identikey.native.req');
+    const stored = loadStored();
+    if (!stored) { button.disabled = false; msg.textContent = 'No sign-in is waiting in this browser.'; return; }
+    const req = stored.req;
     let body;
     try { body = await post('/native-approval/attach', { tkt, req, attach_secret }); }
     catch (e) { button.disabled = false; setTimeout(() => button.click(), 1000); return; }
     if (body.error === 'busy') { button.disabled = false; setTimeout(() => button.click(), 1000); return; }
     if (body.state === 'attached') { msg.textContent = 'Attached. This page finishes the sign-in.'; finish(req); return; }
-    msg.textContent = body.error || 'Attach failed.';
+    msg.textContent = say(body.error);
   };
   post('/native-approval/claim', { tkt, attach_secret }).then(body => {
-    if (body.error) { msg.textContent = body.error; return; }
-    who.textContent = body.client_id ? (body.xid + ' for ' + body.client_id) : body.xid;
+    if (body.error) { msg.textContent = say(body.error); return; }
+    who.textContent = body.xid;
     msg.textContent = 'This browser is claimed. Choose the sign-in to attach.';
     offer();
-  }).catch(() => setTimeout(() => location.reload(), 1000));
+  }).catch(() => {
+    msg.textContent = 'This page could not claim the ticket. Start again in the app.';
+  });
 }
 "#;
 
@@ -1611,7 +1775,7 @@ fn found(location: &str) -> Response {
     }
 }
 
-fn wait_body(issuer: &str, req: &str) -> String {
+fn wait_body(issuer: &str, req: &str, client_id: Option<&str>) -> String {
     let wake = url::Url::parse("identikey://native-approval").ok().map(|mut url| {
         url.query_pairs_mut().append_pair("iss", issuer);
         url.to_string()
@@ -1623,9 +1787,10 @@ fn wait_body(issuer: &str, req: &str) -> String {
          <p><a id=\"wake\" href=\"{}\">Open the app</a></p>\
          <p><button type=\"button\" id=\"cancel\">Cancel</button></p>\
          <p><a id=\"passkey\" href=\"/authorize/passkey\">Use a passkey</a></p>\
-         <meta id=\"req\" data-req=\"{}\">",
+         <meta id=\"req\" data-req=\"{}\" data-client=\"{}\">",
         crate::pages::html_escape(&wake),
-        crate::pages::html_escape(req)
+        crate::pages::html_escape(req),
+        crate::pages::html_escape(client_id.unwrap_or(""))
     )
 }
 
@@ -1792,24 +1957,11 @@ async fn claim(
         }
         return json_err(StatusCode::CONFLICT, "cancelled");
     }
-    let client_id: Option<String> = sqlx::query_scalar(
-        "SELECT client_id FROM native_approval_requests
-         WHERE bind = $1 AND state = 'created' AND purpose = 'oidc-authorization'",
-    )
-    .bind(bind.as_slice())
-    .fetch_optional(&mut *tx)
-    .await
-    .ok()
-    .flatten();
     if tx.commit().await.is_err() {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     let text = Xid::from_bytes(xid.as_slice().try_into().unwrap_or([0; 32])).to_string();
-    let mut body = json!({ "state": "claimed", "xid": text });
-    if let Some(client_id) = client_id {
-        body["client_id"] = json!(client_id);
-    }
-    let mut response = Json(body).into_response();
+    let mut response = Json(json!({ "state": "claimed", "xid": text })).into_response();
     response.headers_mut().extend(fresh_cookie);
     response
 }
@@ -1891,7 +2043,37 @@ async fn attach(
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    // Ticket, then request.
+    // Ticket, then request. A second attach also locks the ticket the
+    // request already holds, in `tkt` byte order, before the request.
+    let peeked: Option<Vec<u8>> = match sqlx::query_scalar(
+        "SELECT tkt FROM native_approval_requests WHERE req = $1",
+    )
+    .bind(&req)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(row) => row.flatten(),
+        Err(err) => return store_err(&err),
+    };
+    let mut tickets = vec![tkt.clone()];
+    if let Some(held) = &peeked {
+        if held.as_slice() != tkt.as_slice() {
+            tickets.push(held.clone());
+        }
+    }
+    tickets.sort();
+    tickets.dedup();
+    for id in &tickets {
+        if let Err(err) = sqlx::query(
+            "SELECT tkt FROM native_approval_tickets WHERE tkt = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            return store_err(&err);
+        }
+    }
     let ticket: Option<(String, Vec<u8>, Option<Vec<u8>>, i64)> = match sqlx::query_as(
         "SELECT state, attach_secret_hash, claimed_bind, exp
          FROM native_approval_tickets WHERE tkt = $1 FOR UPDATE",
@@ -1930,6 +2112,11 @@ async fn attach(
     let Some((state, stored_bind, request_exp, held)) = request else {
         return json_err(StatusCode::CONFLICT, "expired");
     };
+    if held.as_ref().is_some_and(|held| {
+        !tickets.iter().any(|id| id.as_slice() == held.as_slice())
+    }) {
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "busy");
+    }
     let now = svc.now();
     let unattachable = !same_bytes(&stored_bind, &sha256(&browser))
         || (request_exp as u64) < now
@@ -1957,7 +2144,13 @@ async fn attach(
         .bind(&previous)
         .execute(&mut *tx)
         .await;
-        if request_updated.is_err() || ticket_updated.is_err() || tx.commit().await.is_err() {
+        if let Err(err) = request_updated {
+            return store_err(&err);
+        }
+        if let Err(err) = ticket_updated {
+            return store_err(&err);
+        }
+        if tx.commit().await.is_err() {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
         return json_err(StatusCode::CONFLICT, "cancelled");
@@ -2001,8 +2194,9 @@ async fn attach(
     .bind(&tkt)
     .execute(&mut *tx)
     .await;
-    let Ok(ticket_updated) = ticket_updated else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let ticket_updated = match ticket_updated {
+        Ok(updated) => updated,
+        Err(err) => return store_err(&err),
     };
     if ticket_updated.rows_affected() != 1 {
         return json_err(StatusCode::CONFLICT, "expired");
@@ -2057,13 +2251,16 @@ async fn status(
     let Ok(req) = unb64(&body.req) else {
         return json_err(StatusCode::BAD_REQUEST, "malformed");
     };
-    let row: Option<(String, Vec<u8>, Option<i64>)> = sqlx::query_as(
+    let row: Option<(String, Vec<u8>, Option<i64>)> = match sqlx::query_as(
         "SELECT state, bind, exp FROM native_approval_requests WHERE req = $1",
     )
     .bind(&req)
     .fetch_optional(svc.store.pool())
     .await
-    .unwrap_or(None);
+    {
+        Ok(row) => row,
+        Err(err) => return store_err(&err),
+    };
     let Some((mut state, bind, exp)) = row else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
@@ -2131,37 +2328,45 @@ async fn cancel(
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    let held: Option<Vec<u8>> = sqlx::query_scalar(
+    let held: Option<Vec<u8>> = match sqlx::query_scalar(
         "SELECT tkt FROM native_approval_requests WHERE req = $1",
     )
     .bind(&req)
     .fetch_optional(&mut *tx)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(row) => row.flatten(),
+        Err(err) => return store_err(&err),
+    };
     if let Some(held) = &held {
-        if sqlx::query("SELECT state FROM native_approval_tickets WHERE tkt = $1 FOR UPDATE")
-            .bind(held)
-            .fetch_optional(&mut *tx)
-            .await
-            .is_err()
+        if let Err(err) = sqlx::query(
+            "SELECT state FROM native_approval_tickets WHERE tkt = $1 FOR UPDATE",
+        )
+        .bind(held)
+        .fetch_optional(&mut *tx)
+        .await
         {
-            return json_err(StatusCode::SERVICE_UNAVAILABLE, "busy");
+            return store_err(&err);
         }
     }
-    let state: Option<(String, Vec<u8>)> = sqlx::query_as(
-        "SELECT state, bind FROM native_approval_requests WHERE req = $1 FOR UPDATE",
+    let state: Option<(String, Vec<u8>, Option<Vec<u8>>)> = match sqlx::query_as(
+        "SELECT state, bind, tkt FROM native_approval_requests WHERE req = $1 FOR UPDATE",
     )
     .bind(&req)
     .fetch_optional(&mut *tx)
     .await
-    .ok()
-    .flatten();
-    let Some((state, bind)) = state else {
+    {
+        Ok(row) => row,
+        Err(err) => return store_err(&err),
+    };
+    let Some((state, bind, current)) = state else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
     if !same_bytes(bind.as_slice(), &sha256(&browser)) {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    }
+    if current != held {
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "busy");
     }
     if terminal_request(&state) {
         return json_err(StatusCode::CONFLICT, "terminal");
@@ -2249,26 +2454,29 @@ async fn complete(
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    let held: Option<Vec<u8>> = sqlx::query_scalar(
+    let held: Option<Vec<u8>> = match sqlx::query_scalar(
         "SELECT tkt FROM native_approval_requests WHERE req = $1",
     )
     .bind(&req)
     .fetch_optional(&mut *tx)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(row) => row.flatten(),
+        Err(err) => return store_err(&err),
+    };
     if let Some(held) = &held {
-        if sqlx::query("SELECT state FROM native_approval_tickets WHERE tkt = $1 FOR UPDATE")
-            .bind(held)
-            .fetch_optional(&mut *tx)
-            .await
-            .is_err()
+        if let Err(err) = sqlx::query(
+            "SELECT state FROM native_approval_tickets WHERE tkt = $1 FOR UPDATE",
+        )
+        .bind(held)
+        .fetch_optional(&mut *tx)
+        .await
         {
-            return json_err(StatusCode::SERVICE_UNAVAILABLE, "busy");
+            return store_err(&err);
         }
     }
-    let row: Option<(String, Vec<u8>, Option<i64>, Option<Vec<u8>>, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>, Option<String>, Option<Vec<u8>>)> = match sqlx::query_as(
-        "SELECT state, bind, exp, xid, purpose, client_id, redirect_uri, code_challenge, scope, nonce, oauth_state, transcript, sig_alg, sig
+    let row: Option<(String, Vec<u8>, Option<i64>, Option<Vec<u8>>, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>, Option<String>, Option<Vec<u8>>, Option<Vec<u8>>)> = match sqlx::query_as(
+        "SELECT state, bind, exp, xid, purpose, client_id, redirect_uri, code_challenge, scope, nonce, oauth_state, transcript, sig_alg, sig, tkt
          FROM native_approval_requests WHERE req = $1 FOR UPDATE",
     )
     .bind(&req)
@@ -2276,16 +2484,16 @@ async fn complete(
     .await
     {
         Ok(row) => row,
-        Err(err) if is_lock_timeout(&err) => {
-            return json_err(StatusCode::SERVICE_UNAVAILABLE, "busy");
-        }
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => return store_err(&err),
     };
-    let Some((state, bind, exp, xid, purpose, client_id, redirect, challenge, scope, nonce, oauth_state, transcript, _sig_alg, _sig)) = row else {
+    let Some((state, bind, exp, xid, purpose, client_id, redirect, challenge, scope, nonce, oauth_state, transcript, _sig_alg, _sig, current)) = row else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
     if !same_bytes(bind.as_slice(), &sha256(&browser)) {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    }
+    if current != held {
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "busy");
     }
     if state == "completed" {
         return json_err(StatusCode::CONFLICT, "already-completed");

@@ -30,7 +30,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
-use super::native_approval::{prune, provenance_still_authorized, with_native_approval, NativeApproval};
+use super::native_approval::{
+    prune, provenance_still_authorized, sync_proof, with_native_approval, NativeApproval,
+};
 use super::{account_page, parse_webauthn_config, router_with_keyring, AppState};
 use identikey_keys::ManagedKeyring;
 
@@ -104,6 +106,10 @@ fn signed(secret: &[u8; 32], seq: u64, prev: Option<[u8; 32]>, ops: Vec<CBOR>) -
 }
 
 async fn world(pool: PgPool) -> World {
+    world_with(pool, true).await
+}
+
+async fn world_with(pool: PgPool, install_recheck: bool) -> World {
     let control = [1u8; 32];
     let device = [9u8; 32];
     let pk = SoftwareSigner::from_ed25519_seed(device).classical_public_key().bytes;
@@ -124,19 +130,21 @@ async fn world(pool: PgPool) -> World {
         Client::new("other", "127.0.0.1").with_redirect("http://127.0.0.1:9998/cb"),
     );
     let accounts = Arc::new(crate::account::AccountSessions::default());
-    let sessions = Arc::clone(&accounts);
-    let recheck_pool = pool.clone();
-    provider.set_native_recheck(Arc::new(move |id| {
-        let pool = recheck_pool.clone();
-        let sessions = Arc::clone(&sessions);
-        Box::pin(async move {
-            let ok = provenance_still_authorized(&pool, id).await;
-            if !ok {
-                sessions.end_provenance(id);
-            }
-            ok
-        })
-    }));
+    if install_recheck {
+        let sessions = Arc::clone(&accounts);
+        let recheck_pool = pool.clone();
+        provider.set_native_recheck(Arc::new(move |id| {
+            let pool = recheck_pool.clone();
+            let sessions = Arc::clone(&sessions);
+            Box::pin(async move {
+                let ok = provenance_still_authorized(&pool, id).await;
+                if !ok {
+                    sessions.end_provenance(id);
+                }
+                ok
+            })
+        }));
+    }
     let native = NativeApproval {
         store: keys.clone(),
         provider: Arc::clone(&provider),
@@ -1897,6 +1905,16 @@ async fn approve_cap_cancels_the_ticket(pool: PgPool) {
     let (status, json) = approve(&world, &ticket, &transcript).await;
     assert_eq!(status, StatusCode::CONFLICT, "{json}");
     assert_eq!(json["error"], "cancelled");
+    let ticket_state: String = sqlx::query_scalar("SELECT state FROM native_approval_tickets")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    let request_state: String = sqlx::query_scalar("SELECT state FROM native_approval_requests")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(ticket_state, "cancelled");
+    assert_eq!(request_state, "cancelled");
 }
 
 #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
@@ -2406,59 +2424,23 @@ async fn prune_clock_and_grace_windows(pool: PgPool) {
 #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
 async fn parked_requests_are_capped_per_source(pool: PgPool) {
     let world = world(pool).await;
+    let qs = "response_type=code&client_id=smoke&redirect_uri=http://127.0.0.1:9999/cb&code_challenge=challenge-challenge-challenge-challenge-ch&code_challenge_method=S256";
     for _ in 0..8 {
-        let (status, _, _) = call(
-            &world.app,
-            peer(
-                Request::builder()
-                    .method("POST")
-                    .uri("/native-approval/requests")
-                    .header("content-type", "application/json")
-                    .header("origin", origin())
-                    .body(Body::from(r#"{"purpose":"first-party-session"}"#))
-                    .unwrap(),
-                12,
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
+        let parked = world.app.clone().oneshot(park_req(qs, 12)).await.unwrap();
+        assert_eq!(parked.status(), StatusCode::OK);
     }
-    let (status, json, _) = call(
-        &world.app,
-        peer(
-            Request::builder()
-                .method("POST")
-                .uri("/native-approval/requests")
-                .header("content-type", "application/json")
-                .header("origin", origin())
-                .body(Body::from(r#"{"purpose":"first-party-session"}"#))
-                .unwrap(),
-            12,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{json}");
-    assert_eq!(json["error"], "rate-limited");
+    let capped = world.app.clone().oneshot(park_req(qs, 12)).await.unwrap();
+    assert_eq!(capped.status(), StatusCode::TOO_MANY_REQUESTS);
+    let capped_body = axum::body::to_bytes(capped.into_body(), 1_000_000).await.unwrap();
+    let capped_json: Value = serde_json::from_slice(&capped_body).unwrap();
+    assert_eq!(capped_json["error"], "rate-limited");
     sqlx::query("UPDATE native_approval_requests SET exp = 1 WHERE state = 'created'")
         .execute(&world.pool)
         .await
         .unwrap();
-    let (status, json, _) = call(
-        &world.app,
-        peer(
-            Request::builder()
-                .method("POST")
-                .uri("/native-approval/requests")
-                .header("content-type", "application/json")
-                .header("origin", origin())
-                .body(Body::from(r#"{"purpose":"first-party-session"}"#))
-                .unwrap(),
-            12,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{json}");
-    sqlx::query("ALTER TABLE native_approval_rate RENAME TO native_approval_rate_away")
+    let again = world.app.clone().oneshot(park_req(qs, 12)).await.unwrap();
+    assert_eq!(again.status(), StatusCode::OK);
+    sqlx::query("ALTER TABLE native_approval_requests RENAME COLUMN exp TO exp_away")
         .execute(&world.pool)
         .await
         .unwrap();
@@ -2466,27 +2448,14 @@ async fn parked_requests_are_capped_per_source(pool: PgPool) {
         .fetch_one(&world.pool)
         .await
         .unwrap();
-    let (status, json, _) = call(
-        &world.app,
-        peer(
-            Request::builder()
-                .method("POST")
-                .uri("/native-approval/requests")
-                .header("content-type", "application/json")
-                .header("origin", origin())
-                .body(Body::from(r#"{"purpose":"first-party-session"}"#))
-                .unwrap(),
-            13,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{json}");
+    let broken = world.app.clone().oneshot(park_req(qs, 12)).await.unwrap();
+    assert_eq!(broken.status(), StatusCode::SERVICE_UNAVAILABLE);
     let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM native_approval_requests")
         .fetch_one(&world.pool)
         .await
         .unwrap();
     assert_eq!(before, after);
-    sqlx::query("ALTER TABLE native_approval_rate_away RENAME TO native_approval_rate")
+    sqlx::query("ALTER TABLE native_approval_requests RENAME COLUMN exp_away TO exp")
         .execute(&world.pool)
         .await
         .unwrap();
@@ -2722,10 +2691,29 @@ async fn concurrent_identical_approve_stays_approved(pool: PgPool) {
     assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
     let view = ticket_json(&world, &ticket).await;
     let transcript = transcript_from(&view, world.xid, world.head, world.device, None);
-    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    let mut a = [0u8; 4];
+    let mut b = [0u8; 4];
+    a.copy_from_slice(&world.xid[0..4]);
+    b.copy_from_slice(&world.xid[4..8]);
+    let mut hold = world.pool.acquire().await.unwrap().detach();
+    sqlx::query("SELECT pg_advisory_lock($1, $2)")
+        .bind(i32::from_be_bytes(a))
+        .bind(i32::from_be_bytes(b))
+        .execute(&mut hold)
+        .await
+        .unwrap();
     let left = approve(&world, &ticket, &transcript);
     let right = approve(&world, &ticket, &transcript);
-    let ((left_status, left_json), (right_status, right_json)) = tokio::join!(left, right);
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        sqlx::query("SELECT pg_advisory_unlock($1, $2)")
+            .bind(i32::from_be_bytes(a))
+            .bind(i32::from_be_bytes(b))
+            .execute(&mut hold)
+            .await
+            .unwrap();
+    };
+    let ((left_status, left_json), (right_status, right_json), _) = tokio::join!(left, right, release);
     assert_eq!(left_status, StatusCode::OK, "{left_json}");
     assert_eq!(left_json["state"], "approved");
     assert_eq!(right_status, StatusCode::OK, "{right_json}");
@@ -2740,23 +2728,24 @@ async fn concurrent_identical_approve_stays_approved(pool: PgPool) {
 #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
 async fn attach_page_shows_the_claimed_identity_before_the_click(pool: PgPool) {
     let world = world(pool).await;
-    let qs = "response_type=code&client_id=smoke&redirect_uri=http://127.0.0.1:9999/cb&code_challenge=challenge-challenge-challenge-challenge-ch&code_challenge_method=S256";
-    let parked = world.app.clone().oneshot(park_req(qs, 21)).await.unwrap();
+    let smoke = "response_type=code&client_id=smoke&redirect_uri=http://127.0.0.1:9999/cb&code_challenge=challenge-challenge-challenge-challenge-ch&code_challenge_method=S256";
+    let other = "response_type=code&client_id=other&redirect_uri=http://127.0.0.1:9998/cb&code_challenge=challenge-challenge-challenge-challenge-ch&code_challenge_method=S256";
+    let parked_a = world.app.clone().oneshot(park_req(smoke, 21)).await.unwrap();
     let cookie = cookie_pair(
-        parked
+        parked_a
             .headers()
             .get(header::SET_COOKIE)
             .and_then(|value| value.to_str().ok())
             .unwrap(),
     );
-    let html = String::from_utf8(
-        axum::body::to_bytes(parked.into_body(), 1_000_000)
+    let html_a = String::from_utf8(
+        axum::body::to_bytes(parked_a.into_body(), 1_000_000)
             .await
             .unwrap()
             .to_vec(),
     )
     .unwrap();
-    let req = html
+    let req_a = html_a
         .split("data-req=\"")
         .nth(1)
         .unwrap()
@@ -2764,8 +2753,29 @@ async fn attach_page_shows_the_claimed_identity_before_the_click(pool: PgPool) {
         .next()
         .unwrap()
         .to_string();
-    assert!(html.contains("function forget()"));
-    assert!(html.contains("if (body.error === 'bad-secret') { forget();"));
+    assert!(html_a.contains(&format!("data-req=\"{req_a}\" data-client=\"smoke\"")));
+    let parked_b = world.app.clone().oneshot(park_req(other, 22)).await.unwrap();
+    let html_b = String::from_utf8(
+        axum::body::to_bytes(parked_b.into_body(), 1_000_000)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let req_b = html_b
+        .split("data-req=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string();
+    assert_ne!(req_a, req_b);
+    assert!(html_b.contains(&format!("data-req=\"{req_b}\" data-client=\"other\"")));
+    assert!(html_b.contains("JSON.stringify({ req: req, client_id: clientId })"));
+    assert!(html_a.contains("function forget()"));
+    assert!(html_a.contains("if (body.error === 'bad-secret') { forget();"));
+    assert!(html_a.contains("try { done = await post('/native-approval/complete'"));
     let page = world
         .app
         .clone()
@@ -2786,13 +2796,19 @@ async fn attach_page_shows_the_claimed_identity_before_the_click(pool: PgPool) {
     .unwrap();
     assert!(attach_html.contains("id=\"who\""));
     assert!(!attach_html.contains("innerHTML"));
+    assert!(!attach_html.contains("body.client_id"));
+    assert!(!attach_html.contains("location.reload"));
     let claimed = attach_html.find("post('/native-approval/claim'").expect("claim");
-    let who = attach_html[claimed..].find("who.textContent = body.client_id").expect("who");
+    let who = attach_html[claimed..].find("who.textContent = body.xid").expect("who");
     let offer = attach_html[claimed..].find("offer()").expect("offer");
     assert!(who < offer, "the identity is written before a stored request is offered");
-    assert!(attach_html.contains("body.xid"));
+    let shown = attach_html.find("if (stored.client_id) who.textContent").expect("client of the stored req");
+    let posted = attach_html.find("post('/native-approval/attach', { tkt, req, attach_secret })").expect("attach");
+    assert!(shown < posted, "the page names the stored client before it posts that req");
+    assert!(attach_html.contains("const req = stored.req;"));
+    assert!(attach_html.contains("try { done = await post('/native-approval/complete'"));
+    assert!(attach_html.contains("could not claim the ticket"));
     assert!(attach_html.contains("if (body.state !== 'created')"));
-    assert!(attach_html.contains("function forget()"));
     let ticket = mint(&world, world.xid).await;
     let (status, json, _) = call(
         &world.app,
@@ -2811,8 +2827,10 @@ async fn attach_page_shows_the_claimed_identity_before_the_click(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{json}");
     assert_eq!(json["xid"], Xid::from_bytes(world.xid).to_string());
-    assert_eq!(json["client_id"], "smoke");
-    let _ = req;
+    assert_eq!(json["state"], "claimed");
+    assert!(json.get("client_id").is_none());
+    assert!(req_a.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    assert!(req_b.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
 }
 
 #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
@@ -2939,11 +2957,9 @@ async fn binding_cookie_refreshes_on_create_park_and_claim(pool: PgPool) {
 
 #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
 async fn recheck_refuses_refresh_when_the_flag_is_off(pool: PgPool) {
-    let main = include_str!("main.rs");
-    let recheck = main.find("provider.set_native_recheck").expect("recheck");
-    let flag = main[recheck..].find("if native_approval_on").expect("flag");
-    assert!(flag > 0);
-    let world = world(pool).await;
+    // No recheck is installed, so a grant that carries provenance takes
+    // `None => false` in `exchange_refresh` and the refresh is refused.
+    let world = world_with(pool, false).await;
     let verifier = "verifier-verifier-verifier-verifier-verifier";
     let challenge = b64(&sha256(verifier.as_bytes()));
     let pending = identikey_oidc::PendingAuthorization {
@@ -3010,12 +3026,6 @@ async fn recheck_refuses_refresh_when_the_flag_is_off(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{token}");
     let refresh = token["refresh_token"].as_str().unwrap().to_string();
-    let prev = sha256(&world.genesis);
-    let (next, sigs, _) = signed(&world.control, 2, Some(prev), vec![]);
-    NativeAuthority::new(world.pool.clone())
-        .ingest_candidate(&next, &sigs, true, None)
-        .await
-        .unwrap();
     let off = with_native_approval(
         router_with_keyring(
             world.native.store.clone(),
@@ -3198,4 +3208,144 @@ async fn non_base64url_bearer_is_malformed_and_cancel_is_not_a_raw_state(pool: P
     assert_eq!(status, StatusCode::CONFLICT, "{json}");
     assert_eq!(json["error"], "terminal");
     assert_ne!(json["error"], "completed");
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn cancel_while_the_request_row_is_held(pool: PgPool) {
+    let world = world(pool).await;
+    let (req, cookie) = create_first_party(&world).await;
+    let raw = URL_SAFE_NO_PAD.decode(req.as_bytes()).unwrap();
+    let mut hold = world.pool.acquire().await.unwrap().detach();
+    sqlx::query("BEGIN").execute(&mut hold).await.unwrap();
+    sqlx::query("SELECT state FROM native_approval_requests WHERE req = $1 FOR UPDATE")
+        .bind(&raw)
+        .fetch_one(&mut hold)
+        .await
+        .unwrap();
+    let (status, json, _) = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/cancel")
+            .header("content-type", "application/json")
+            .header("origin", origin())
+            .header("cookie", &cookie)
+            .body(Body::from(format!(r#"{{"req":"{req}"}}"#)))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{json}");
+    assert_eq!(json["error"], "busy");
+    sqlx::query("ROLLBACK").execute(&mut hold).await.unwrap();
+    let state: String = sqlx::query_scalar("SELECT state FROM native_approval_requests WHERE req = $1")
+        .bind(&raw)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "created");
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn approved_request_past_exp_is_not_a_fresh_approval(pool: PgPool) {
+    let world = world(pool).await;
+    let t0 = 1_700_000_000u64;
+    world.native.now_override.store(t0, std::sync::atomic::Ordering::Relaxed);
+    let ticket = mint(&world, world.xid).await;
+    let (req, cookie) = create_first_party(&world).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    let view = ticket_json(&world, &ticket).await;
+    let transcript = transcript_from(&view, world.xid, world.head, world.device, None);
+    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    world.native.now_override.store(t0 + 400, std::sync::atomic::Ordering::Relaxed);
+    let (status, json) = approve(&world, &ticket, &transcript).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"], "expired");
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn mint_store_error_is_unavailable(pool: PgPool) {
+    let world = world(pool).await;
+    sqlx::query("ALTER TABLE native_approval_rate RENAME TO native_approval_rate_away")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let (status, json, _) = call(
+        &world.app,
+        peer(
+            Request::builder()
+                .method("POST")
+                .uri("/native-approval/tickets")
+                .header("content-type", "application/json")
+                .body(Body::from(format!(
+                    r#"{{"xid":"{}","mode":"local"}}"#,
+                    Xid::from_bytes(world.xid)
+                )))
+                .unwrap(),
+            44,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{json}");
+    assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
+    sqlx::query("ALTER TABLE native_approval_rate_away RENAME TO native_approval_rate")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn sync_proof_checks_ticket_secret_and_transcript_without_writing(pool: PgPool) {
+    let world = world(pool).await;
+    let ticket = mint(&world, world.xid).await;
+    let (req, cookie) = create_first_party(&world).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    let view = ticket_json(&world, &ticket).await;
+    let transcript = transcript_from(&view, world.xid, world.head, world.device, None);
+    let sig = sign_approval(&SoftwareSigner::from_ed25519_seed(world.device), &transcript).unwrap();
+    let tkt = URL_SAFE_NO_PAD.decode(ticket.tkt.as_bytes()).unwrap();
+    let secret = URL_SAFE_NO_PAD.decode(ticket.app_secret.as_bytes()).unwrap();
+    let proof = sync_proof(
+        &world.pool,
+        origin(),
+        &tkt,
+        &secret,
+        &transcript.to_bytes(),
+        sig.bytes(),
+        0,
+    )
+    .await
+    .expect("attached transcript");
+    assert_eq!(proof.xid, world.xid);
+    assert_eq!(proof.authority_state, world.head);
+    assert_eq!(proof.key_alg, "ed25519");
+    assert!(!proof.key_bytes.is_empty());
+    let state: String = sqlx::query_scalar("SELECT state FROM native_approval_requests")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    let attempts: i32 = sqlx::query_scalar("SELECT approve_attempts FROM native_approval_tickets")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "attached");
+    assert_eq!(attempts, 0);
+    assert!(sync_proof(&world.pool, origin(), &tkt, &[0; 32], &transcript.to_bytes(), sig.bytes(), 0)
+        .await
+        .is_none());
+    assert!(sync_proof(&world.pool, origin(), &tkt, &secret, &transcript.to_bytes(), &[0; 64], 0)
+        .await
+        .is_none());
+    assert!(sync_proof(
+        &world.pool,
+        origin(),
+        &tkt,
+        &secret,
+        &transcript.to_bytes(),
+        sig.bytes(),
+        i64::MAX as u64,
+    )
+    .await
+    .is_none());
 }
