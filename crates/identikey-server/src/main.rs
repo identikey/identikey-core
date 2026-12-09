@@ -23,6 +23,7 @@ mod group_approval;
 mod group_witness;
 mod local_register;
 mod managed_challenge;
+mod native_approval;
 mod pages;
 mod passkey_metadata;
 mod webauthn;
@@ -71,6 +72,8 @@ struct AppState {
     managed_keys: Arc<ManagedKeyring>,
     /// Loopback registrar. Discovery advertises `/register` only when this is set.
     local_register: bool,
+    /// `IDENTIKEY_NATIVE_APPROVAL` is exactly `1`. `/authorize` then parks.
+    native_approval: bool,
 }
 
 /// Liveness only. This must not grow into a readiness check that reports on the
@@ -101,6 +104,7 @@ fn router(
         accounts,
         Arc::new(ManagedKeyring::single("test", [0x6d; 32])),
         None,
+        false,
     )
 }
 
@@ -112,6 +116,7 @@ fn router_with_keyring(
     accounts: Arc<account::AccountSessions>,
     managed_keys: Arc<ManagedKeyring>,
     local: Option<Arc<local_register::LocalRegistry>>,
+    native_approval: bool,
 ) -> Router {
     let web_dir = std::env::var_os("IDENTIKEY_WEB_DIR")
         .map(std::path::PathBuf::from)
@@ -202,6 +207,7 @@ fn router_with_keyring(
             accounts,
             managed_keys,
             local_register: local.is_some(),
+            native_approval,
         });
     let app = if let Some(registry) = local {
         app.merge(local_register::router(registry, provider))
@@ -980,6 +986,14 @@ async fn account_page(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let custody = match state.store.get_custody(xid).await {
         Ok(Some(row)) => row,
         Ok(None) => {
+            if let Some(html) = native_approval::native_account_html(&state.store, xid).await {
+                return (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    html,
+                )
+                    .into_response();
+            }
             return (
                 StatusCode::UNAUTHORIZED,
                 [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -1375,10 +1389,29 @@ async fn jwks(State(state): State<AppState>) -> Response {
 async fn authorize(
     State(state): State<AppState>,
     Query(params): Query<AuthorizeParams>,
+    headers: HeaderMap,
     OriginalUri(uri): OriginalUri,
 ) -> Response {
     let query = authorize_query(&params);
     match state.provider.validate_authorize(&query) {
+        Ok(_) if state.native_approval => {
+            let svc = native_approval::NativeApproval {
+                store: state.store.clone(),
+                provider: Arc::clone(&state.provider),
+                accounts: Arc::clone(&state.accounts),
+                issuer: state.provider.issuer().to_string(),
+                now_override: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            };
+            let pending = identikey_oidc::PendingAuthorization {
+                client_id: params.client_id.clone().unwrap_or_default(),
+                redirect_uri: params.redirect_uri.clone().unwrap_or_default(),
+                code_challenge: params.code_challenge.clone().unwrap_or_default(),
+                state: params.state.clone(),
+                nonce: params.nonce.clone(),
+                scope: params.scope.clone().unwrap_or_else(|| "openid".into()),
+            };
+            native_approval::park_authorize(&svc, pending, &headers).await
+        }
         Ok(_) => {
             let suffix = uri.query().unwrap_or("");
             let location = format!("/authorize/passkey?{suffix}");
@@ -1928,6 +1961,10 @@ async fn main() -> Result<(), BoxError> {
     if std::env::args().nth(1).as_deref() == Some("group-registrar") {
         return group_registrar_command(std::env::args().nth(2).as_deref()).await;
     }
+    if std::env::args().nth(1).as_deref() == Some("native-approval") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        return native_approval::command(&args).await;
+    }
     if std::env::args().nth(1).as_deref() == Some("group-approval") {
         let args: Vec<String> = std::env::args().skip(2).collect();
         return group_approval::command(&args).await;
@@ -1978,6 +2015,8 @@ async fn main() -> Result<(), BoxError> {
     // The same for the managed group approval ceremony.
     let group_approval_on =
         group_approval::flag_from_env(std::env::var(group_approval::FLAG).ok().as_deref())?;
+    let native_approval_on =
+        native_approval::flag_from_env(std::env::var(native_approval::FLAG).ok().as_deref())?;
 
     let url = database_url(std::env::var("DATABASE_URL").ok())?;
     let store = KeysStore::connect(&url).await?;
@@ -2090,8 +2129,20 @@ async fn main() -> Result<(), BoxError> {
     if group_approval_on {
         tracing::info!("group approval mounted at /group-approval");
     }
+    let accounts = Arc::new(account::AccountSessions::default());
+    let native = native_approval_on.then(|| native_approval::NativeApproval {
+        store: store.clone(),
+        provider: Arc::clone(&provider),
+        accounts: Arc::clone(&accounts),
+        issuer: provider.issuer().to_string(),
+        now_override: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+    });
+    if native_approval_on {
+        tracing::info!("native approval mounted at /native-approval");
+    }
     axum::serve(
         listener,
+        native_approval::with_native_approval(
         group_approval::with_group_approval(
             group_witness::with_group_witness(
                 with_group_registrar(
@@ -2100,15 +2151,18 @@ async fn main() -> Result<(), BoxError> {
                         provider,
                         dev_login,
                         webauthn,
-                        Arc::new(account::AccountSessions::default()),
-                        managed_keys,
+                        accounts,
+                        managed_keys.clone(),
                         local,
+                        native_approval_on,
                     ),
                     registrar_pool,
                 ),
                 witness,
             ),
             approval,
+        ),
+        native,
         ),
     )
     .with_graceful_shutdown(shutdown_signal())
@@ -2913,6 +2967,7 @@ mod tests {
             accounts: Arc::new(account::AccountSessions::default()),
             managed_keys: Arc::new(ManagedKeyring::single("test", [0x6d; 32])),
             local_register: false,
+            native_approval: false,
         };
         let origin = url::Url::parse("https://auth.identikey.me").unwrap();
         let mut authenticators = [

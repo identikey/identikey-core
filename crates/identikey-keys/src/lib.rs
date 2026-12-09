@@ -375,7 +375,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            err.to_string().contains("accounts_xid_len"),
+            err.to_string().contains("xid_len"),
             "unexpected error: {err}"
         );
     }

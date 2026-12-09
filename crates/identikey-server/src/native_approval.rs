@@ -1,0 +1,1544 @@
+//! Native browser approval (`identikey-browser-approval-v1`).
+//!
+//! Mounted at `/native-approval` only when `IDENTIKEY_NATIVE_APPROVAL` is
+//! exactly `1`. Unset is 404 for the whole path. Any other value fails boot.
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::Json;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{any, get, post};
+use axum::Router;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use identikey_auth::browser_approval::{
+    verify_approval, ApprovalSignature, ApprovalTranscript, ApprovalUse, PURPOSE_FIRST_PARTY,
+    PURPOSE_OIDC,
+};
+use identikey_auth::key::ClassicalSignature;
+use identikey_auth::ClassicalAlg;
+use identikey_keys::native_authority::{Authority, NativeAuthority, StoreError as AuthorityError};
+use identikey_keys::{KeysStore, Xid};
+use identikey_oidc::{PendingAuthorization, Provider};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::account::AccountSessions;
+use crate::BoxError;
+
+pub const FLAG: &str = "IDENTIKEY_NATIVE_APPROVAL";
+pub const BASE: &str = "/native-approval";
+const BIND_COOKIE: &str = "__Host-identikey-bind";
+const TICKET_TTL: u64 = 120;
+const ATTACH_WINDOW: u64 = 300;
+const REQUEST_TTL: u64 = 600;
+const LOCK_TIMEOUT: &str = "2s";
+const RATE_LIMIT: i64 = 30;
+const RATE_WINDOW: u64 = 60;
+
+pub fn flag_from_env(raw: Option<&str>) -> Result<bool, BoxError> {
+    match raw.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(format!("{FLAG} must be unset or exactly 1").into()),
+    }
+}
+
+#[derive(Clone)]
+pub struct NativeApproval {
+    pub store: KeysStore,
+    pub provider: Arc<Provider>,
+    pub accounts: Arc<AccountSessions>,
+    pub issuer: String,
+    /// When set, `now()` returns this unix second instead of the clock.
+    pub now_override: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl NativeApproval {
+    fn now(&self) -> u64 {
+        let forced = self.now_override.load(std::sync::atomic::Ordering::Relaxed);
+        if forced != 0 {
+            return forced;
+        }
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    pub fn router(self) -> Router {
+        Router::new()
+            .route("/native-approval/tickets", post(mint))
+            .route("/native-approval/tickets/{tkt}", get(read_ticket))
+            .route("/native-approval/approve", post(approve))
+            .route("/native-approval/deny", post(deny))
+            .route("/native-approval/requests", post(create_request))
+            .route("/native-approval/claim", post(claim))
+            .route("/native-approval/attach", post(attach).get(attach_page))
+            .route("/native-approval/status", get(status))
+            .route("/native-approval/cancel", post(cancel))
+            .route("/native-approval/complete", post(complete))
+            .route("/native-approval", get(wait_page))
+            .with_state(self)
+    }
+}
+
+pub fn with_native_approval(app: Router, approval: Option<NativeApproval>) -> Router {
+    let Some(approval) = approval else {
+        let off = || async { StatusCode::NOT_FOUND };
+        return app.merge(
+            Router::new()
+                .route(BASE, any(off))
+                .route(&format!("{BASE}/"), any(off))
+                .route(&format!("{BASE}/{{*rest}}"), any(off)),
+        );
+    };
+    app.merge(approval.router())
+}
+
+pub async fn command(args: &[String]) -> Result<(), BoxError> {
+    if args.first().map(String::as_str) != Some("prune") {
+        return Err("usage: identikey-server native-approval prune".into());
+    }
+    let url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
+    let store = KeysStore::connect(&url).await?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let day = 86_400u64;
+    let cutoff = now.saturating_sub(day);
+    let n = sqlx::query(
+        "DELETE FROM native_approval_requests r
+         WHERE r.state IN ('created', 'expired', 'cancelled', 'denied')
+           AND r.transcript IS NULL
+           AND r.created_at < to_timestamp($1)",
+    )
+    .bind(cutoff as i64)
+    .execute(store.pool())
+    .await?
+    .rows_affected();
+    println!("deleted {n}");
+    Ok(())
+}
+
+fn b64(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn unb64(text: &str) -> Result<Vec<u8>, ()> {
+    URL_SAFE_NO_PAD.decode(text).map_err(|_| ())
+}
+
+fn take_json<T: for<'a> Deserialize<'a>>(body: Result<Json<T>, JsonRejection>) -> Result<T, Response> {
+    match body {
+        Ok(Json(value)) => Ok(value),
+        Err(_) => Err(json_err(StatusCode::BAD_REQUEST, "malformed")),
+    }
+}
+
+fn no_store(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+/// `key-not-authorized` only after `ast` matches the head of an active
+/// identity. Every other authority outcome is `stale-state`.
+fn authority_refusal(
+    authority: &Authority,
+    ast: &[u8],
+    alg: &str,
+    key: &[u8],
+    now: u64,
+) -> Option<&'static str> {
+    let matched = matches!(authority, Authority::Active { state, .. } if state.as_slice() == ast);
+    if !matched {
+        return Some("stale-state");
+    }
+    if !authority.permits(alg, key, "auth", now) {
+        return Some("key-not-authorized");
+    }
+    None
+}
+
+fn text_ok(value: &str) -> Result<(), &'static str> {
+    if value.len() > 2048 {
+        return Err("text-length");
+    }
+    if !unicode_normalization::is_nfc(value) {
+        return Err("not-canonical");
+    }
+    Ok(())
+}
+
+fn is_lock_timeout(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .and_then(|db| db.code())
+        .is_some_and(|code| code == "55P03")
+}
+
+/// Lock the XID value for this transaction, including when no authority row exists.
+async fn lock_xid(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, xid: &[u8; 32]) -> Result<(), Response> {
+    let k1 = i32::from_be_bytes([xid[0], xid[1], xid[2], xid[3]]);
+    let k2 = i32::from_be_bytes([xid[4], xid[5], xid[6], xid[7]]);
+    match sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+        .bind(k1)
+        .bind(k2)
+        .execute(&mut **tx)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(err) if is_lock_timeout(&err) => Err(json_err(StatusCode::SERVICE_UNAVAILABLE, "busy")),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+    }
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+fn random(n: usize) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(n);
+    while buf.len() < n {
+        buf.extend_from_slice(Uuid::new_v4().as_bytes());
+    }
+    buf.truncate(n);
+    buf
+}
+
+fn json_err(status: StatusCode, error: &str) -> Response {
+    (status, Json(json!({ "error": error }))).into_response()
+}
+
+fn bearer(headers: &HeaderMap) -> Result<Vec<u8>, Response> {
+    let Some(value) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) else {
+        return Err(json_err(StatusCode::UNAUTHORIZED, "bad-secret"));
+    };
+    let Some(token) = value.strip_prefix("Bearer ") else {
+        return Err(json_err(StatusCode::UNAUTHORIZED, "bad-secret"));
+    };
+    unb64(token).map_err(|_| json_err(StatusCode::UNAUTHORIZED, "bad-secret"))
+}
+
+fn cookie_secret(headers: &HeaderMap) -> Option<Vec<u8>> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        let part = part.trim();
+        let Some((name, value)) = part.split_once('=') else {
+            continue;
+        };
+        if name == BIND_COOKIE {
+            return unb64(value).ok();
+        }
+    }
+    None
+}
+
+fn set_bind_cookie(secret: &[u8]) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    let value = format!(
+        "{BIND_COOKIE}={}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600",
+        b64(secret)
+    );
+    if let Ok(parsed) = value.parse() {
+        headers.insert(header::SET_COOKIE, parsed);
+    }
+    headers
+}
+
+async fn admit(pool: &sqlx::PgPool, source: &[u8], now: u64) -> Result<(), Response> {
+    let window = now.saturating_sub(RATE_WINDOW) as i64;
+    sqlx::query("DELETE FROM native_approval_rate WHERE at < $1")
+        .bind(window)
+        .execute(pool)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM native_approval_rate WHERE source_hash = $1 AND at >= $2",
+    )
+    .bind(source)
+    .bind(window)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    if count >= RATE_LIMIT {
+        return Err(json_err(StatusCode::TOO_MANY_REQUESTS, "rate-limited"));
+    }
+    sqlx::query("INSERT INTO native_approval_rate (source_hash, at) VALUES ($1, $2)")
+        .bind(source)
+        .bind(now as i64)
+        .execute(pool)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    Ok(())
+}
+
+fn source_of(headers: &HeaderMap, peer: Option<std::net::SocketAddr>) -> [u8; 32] {
+    let text = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.split(',').next().unwrap_or("").trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| peer.map(|p| p.ip().to_string()))
+        .unwrap_or_else(|| "unknown".into());
+    sha256(text.as_bytes())
+}
+
+#[derive(Deserialize)]
+struct MintBody {
+    xid: String,
+    mode: String,
+}
+
+async fn mint(
+    State(svc): State<NativeApproval>,
+    headers: HeaderMap,
+    body: Result<Json<MintBody>, JsonRejection>,
+) -> Response {
+    let body = match take_json(body) {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    if body.mode != "local" {
+        return json_err(StatusCode::BAD_REQUEST, "mode");
+    }
+    let Ok(xid) = Xid::parse(&body.xid) else {
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
+    };
+    let now = svc.now();
+    if admit(svc.store.pool(), &source_of(&headers, None), now)
+        .await
+        .is_err()
+    {
+        return json_err(StatusCode::TOO_MANY_REQUESTS, "rate-limited");
+    }
+    let tkt = random(16);
+    let app_secret = random(32);
+    let attach_secret = random(32);
+    let exp = now + TICKET_TTL;
+    if sqlx::query(
+        "INSERT INTO native_approval_tickets
+            (tkt, xid, app_secret_hash, attach_secret_hash, state, exp)
+         VALUES ($1, $2, $3, $4, 'minted', $5)",
+    )
+    .bind(tkt.as_slice())
+    .bind(xid.as_bytes().as_slice())
+    .bind(sha256(&app_secret).as_slice())
+    .bind(sha256(&attach_secret).as_slice())
+    .bind(exp as i64)
+    .execute(svc.store.pool())
+    .await
+    .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    no_store(
+        (
+            StatusCode::CREATED,
+            Json(json!({
+                "tkt": b64(&tkt),
+                "app_secret": b64(&app_secret),
+                "attach_secret": b64(&attach_secret),
+                "exp": exp,
+            })),
+        )
+            .into_response(),
+    )
+}
+
+async fn load_ticket(
+    pool: &sqlx::PgPool,
+    tkt: &[u8],
+    app_secret: &[u8],
+) -> Result<(String, i64, i32, Vec<u8>), Response> {
+    let row: Option<(String, i64, i32, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+        "SELECT state, exp, mismatch_count, app_secret_hash, xid
+         FROM native_approval_tickets WHERE tkt = $1",
+    )
+    .bind(tkt)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    let Some((state, exp, mismatches, hash, xid)) = row else {
+        return Err(json_err(StatusCode::UNAUTHORIZED, "bad-secret"));
+    };
+    if hash.as_slice() != sha256(app_secret).as_slice() {
+        return Err(json_err(StatusCode::UNAUTHORIZED, "bad-secret"));
+    }
+    let _ = xid;
+    Ok((state, exp, mismatches, hash))
+}
+
+async fn read_ticket(
+    State(svc): State<NativeApproval>,
+    axum::extract::Path(tkt_text): axum::extract::Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Ok(tkt) = unb64(&tkt_text) else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    let app_secret = match bearer(&headers) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let (mut state, exp, _, _) = match load_ticket(svc.store.pool(), &tkt, &app_secret).await {
+        Ok(row) => row,
+        Err(resp) => return resp,
+    };
+    let now = svc.now();
+    if state != "cancelled" && state != "expired" && state != "used" && (exp as u64) < now {
+        let _ = sqlx::query("UPDATE native_approval_tickets SET state = 'expired' WHERE tkt = $1")
+            .bind(&tkt)
+            .execute(svc.store.pool())
+            .await;
+        state = "expired".into();
+    }
+    let row: Option<(String, String, Vec<u8>, Vec<u8>, Vec<u8>, Option<i64>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>)> = sqlx::query_as(
+        "SELECT state, purpose, srv, req, bind, iat, exp, client_id, redirect_uri, code_challenge, scope, nonce, rp_state
+         FROM native_approval_requests WHERE tkt = $1",
+    )
+    .bind(&tkt)
+    .fetch_optional(svc.store.pool())
+    .await
+    .unwrap_or(None);
+    let Some((request_state, purpose, srv, req, bind, iat, request_exp, client_id, redirect, challenge, scope, nonce, rp_state)) = row else {
+        return no_store(Json(json!({
+            "ticket_state": state,
+            "request_state": Value::Null,
+            "exp": exp,
+        })).into_response());
+    };
+    let mut body = json!({
+        "ticket_state": state,
+        "request_state": request_state,
+        "exp": request_exp.unwrap_or(exp),
+        "iss": svc.issuer,
+        "purpose": purpose,
+        "mode": "local",
+        "req": b64(&req),
+        "srv": b64(&srv),
+        "tkt": b64(&tkt),
+        "bind": b64(&bind),
+        "iat": iat,
+    });
+    if purpose == PURPOSE_OIDC {
+        let mut oidc = json!({
+            "client_id": client_id,
+            "redirect_uri": redirect,
+            "code_challenge": challenge,
+            "scope": scope,
+        });
+        if let Some(nonce) = nonce {
+            oidc["nonce"] = json!(nonce);
+        }
+        if let Some(rp) = rp_state {
+            oidc["rp_state"] = json!(b64(&rp));
+        }
+        body["oidc"] = oidc;
+    }
+    no_store(Json(body).into_response())
+}
+
+#[derive(Deserialize)]
+struct ApproveBody {
+    tkt: String,
+    transcript: String,
+    sig: String,
+}
+
+async fn approve(
+    State(svc): State<NativeApproval>,
+    headers: HeaderMap,
+    body: Result<Json<ApproveBody>, JsonRejection>,
+) -> Response {
+    let body = match take_json(body) {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let app_secret = match bearer(&headers) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Ok(tkt) = unb64(&body.tkt) else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    let Ok(transcript_bytes) = unb64(&body.transcript) else {
+        return json_err(StatusCode::BAD_REQUEST, "bad-transcript");
+    };
+    let Ok(sig_bytes) = unb64(&body.sig) else {
+        return json_err(StatusCode::BAD_REQUEST, "bad-transcript");
+    };
+    let mut tx = match svc.store.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(LOCK_TIMEOUT)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let ticket: Option<(String, i64, i32, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+        "SELECT state, exp, mismatch_count, app_secret_hash, xid
+         FROM native_approval_tickets WHERE tkt = $1 FOR UPDATE",
+    )
+    .bind(&tkt)
+    .fetch_optional(&mut *tx)
+    .await
+    .ok()
+    .flatten();
+    let Some((state, exp, mismatches, hash, declared)) = ticket else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    if hash.as_slice() != sha256(&app_secret).as_slice() {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    }
+    let now = svc.now();
+    if state == "cancelled" {
+        return json_err(StatusCode::CONFLICT, "cancelled");
+    }
+    if (exp as u64) < now || state == "expired" {
+        let _ = sqlx::query("UPDATE native_approval_tickets SET state = 'expired' WHERE tkt = $1")
+            .bind(&tkt)
+            .execute(&mut *tx)
+            .await;
+        let _ = tx.commit().await;
+        return json_err(StatusCode::CONFLICT, "expired");
+    }
+    if let Some(answer) = stored_approval_answer(&mut tx, &tkt, &transcript_bytes).await {
+        return answer;
+    }
+    if state != "attached" {
+        return json_err(StatusCode::CONFLICT, "not-attached");
+    }
+    let transcript = match ApprovalTranscript::from_bytes(&transcript_bytes) {
+        Ok(t) => t,
+        Err(_) => return json_err(StatusCode::BAD_REQUEST, "bad-transcript"),
+    };
+    let signature = match transcript.key.alg_tag() {
+        "ml-dsa-87" => ApprovalSignature::MlDsa87(sig_bytes),
+        other => {
+            let Ok(alg) = ClassicalAlg::from_tag(other) else {
+                return json_err(StatusCode::BAD_REQUEST, "bad-transcript");
+            };
+            ApprovalSignature::Classical(ClassicalSignature { alg, bytes: sig_bytes })
+        }
+    };
+    let stored = match load_attached(&mut tx, &tkt).await {
+        Ok(row) => row,
+        Err(resp) => return resp,
+    };
+    if !fields_match(&svc.issuer, &transcript, &stored, &tkt) {
+        return bump_mismatch(tx, &tkt, mismatches).await;
+    }
+    if transcript.xid.as_slice() != declared.as_slice() {
+        return json_err(StatusCode::CONFLICT, "xid-mismatch");
+    }
+    let xid_bytes: [u8; 32] = match declared.as_slice().try_into() {
+        Ok(v) => v,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if let Err(resp) = lock_xid(&mut tx, &xid_bytes).await {
+        return resp;
+    }
+    let authority = match NativeAuthority::authority_for_update(&mut tx, &xid_bytes, now, true).await {
+        Ok(a) => a,
+        Err(AuthorityError::Busy) => return json_err(StatusCode::SERVICE_UNAVAILABLE, "busy"),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if let Some(code) = authority_refusal(
+        &authority,
+        &transcript.authority_state,
+        transcript.key.alg_tag(),
+        transcript.key.bytes(),
+        now,
+    ) {
+        return json_err(StatusCode::CONFLICT, code);
+    }
+    if verify_approval(&transcript_bytes, &signature).is_err() {
+        return json_err(StatusCode::CONFLICT, "bad-signature");
+    }
+    let req = stored.req.clone();
+    if sqlx::query(
+        "UPDATE native_approval_requests
+         SET state = 'approved', transcript = $2, sig_alg = $3, sig = $4, xid = $5
+         WHERE req = $1 AND state = 'attached'",
+    )
+    .bind(&req)
+    .bind(&transcript_bytes)
+    .bind(signature.alg_tag())
+    .bind(signature.bytes())
+    .bind(xid_bytes.as_slice())
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    if sqlx::query("UPDATE native_approval_tickets SET state = 'used' WHERE tkt = $1")
+        .bind(&tkt)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    if tx.commit().await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    Json(json!({ "state": "approved" })).into_response()
+}
+
+struct Attached {
+    req: Vec<u8>,
+    purpose: String,
+    srv: Vec<u8>,
+    bind: Vec<u8>,
+    iat: i64,
+    exp: i64,
+    client_id: Option<String>,
+    redirect_uri: Option<String>,
+    code_challenge: Option<String>,
+    scope: Option<String>,
+    nonce: Option<String>,
+    rp_state: Option<Vec<u8>>,
+}
+
+async fn load_attached(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tkt: &[u8],
+) -> Result<Attached, Response> {
+    let row: Option<(Vec<u8>, String, Vec<u8>, Vec<u8>, i64, i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>)> = sqlx::query_as(
+        "SELECT req, purpose, srv, bind, iat, exp, client_id, redirect_uri, code_challenge, scope, nonce, rp_state
+         FROM native_approval_requests WHERE tkt = $1 AND state = 'attached' FOR UPDATE",
+    )
+    .bind(tkt)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    let Some((req, purpose, srv, bind, iat, exp, client_id, redirect_uri, code_challenge, scope, nonce, rp_state)) = row else {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    };
+    Ok(Attached {
+        req,
+        purpose,
+        srv,
+        bind,
+        iat,
+        exp,
+        client_id,
+        redirect_uri,
+        code_challenge,
+        scope,
+        nonce,
+        rp_state,
+    })
+}
+
+fn fields_match(issuer: &str, transcript: &ApprovalTranscript, stored: &Attached, tkt: &[u8]) -> bool {
+    if transcript.issuer != issuer
+        || transcript.request_id.as_slice() != stored.req.as_slice()
+        || transcript.server_random.as_slice() != stored.srv.as_slice()
+        || transcript.ticket_id.as_slice() != tkt
+        || transcript.bind.as_slice() != stored.bind.as_slice()
+        || transcript.issued_at != stored.iat as u64
+        || transcript.expires_at != stored.exp as u64
+    {
+        return false;
+    }
+    match (&transcript.use_for, stored.purpose.as_str()) {
+        (ApprovalUse::FirstPartySession, PURPOSE_FIRST_PARTY) => true,
+        (ApprovalUse::OidcAuthorization(oidc), PURPOSE_OIDC) => {
+            oidc.client_id == stored.client_id.clone().unwrap_or_default()
+                && oidc.redirect_uri == stored.redirect_uri.clone().unwrap_or_default()
+                && oidc.code_challenge == stored.code_challenge.clone().unwrap_or_default()
+                && oidc.scope == stored.scope.clone().unwrap_or_default()
+                && oidc.nonce == stored.nonce
+                && oidc.rp_state.map(|b| b.to_vec()) == stored.rp_state
+        }
+        _ => false,
+    }
+}
+
+async fn bump_mismatch(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    tkt: &[u8],
+    mismatches: i32,
+) -> Response {
+    let next = mismatches + 1;
+    let cancel = next >= 3;
+    let ticket = if cancel {
+        "UPDATE native_approval_tickets SET state = 'cancelled', mismatch_count = $2 WHERE tkt = $1"
+    } else {
+        "UPDATE native_approval_tickets SET mismatch_count = $2 WHERE tkt = $1"
+    };
+    let _ = sqlx::query(ticket)
+        .bind(tkt)
+        .bind(next)
+        .execute(&mut *tx)
+        .await;
+    if cancel {
+        let _ = sqlx::query(
+            "UPDATE native_approval_requests SET state = 'cancelled' WHERE tkt = $1 AND state = 'attached'",
+        )
+        .bind(tkt)
+        .execute(&mut *tx)
+        .await;
+    }
+    let _ = tx.commit().await;
+    json_err(
+        StatusCode::CONFLICT,
+        if cancel { "cancelled" } else { "mismatch" },
+    )
+}
+
+async fn stored_approval_answer(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tkt: &[u8],
+    transcript: &[u8],
+) -> Option<Response> {
+    let row: Option<(String, Option<Vec<u8>>)> = sqlx::query_as(
+        "SELECT state, transcript FROM native_approval_requests
+         WHERE tkt = $1 AND state IN ('approved', 'completed', 'failed', 'denied')",
+    )
+    .bind(tkt)
+    .fetch_optional(&mut **tx)
+    .await
+    .ok()
+    .flatten();
+    let (state, stored) = row?;
+    Some(match state.as_str() {
+        "approved" | "completed" if stored.as_deref() == Some(transcript) => {
+            Json(json!({ "state": "approved" })).into_response()
+        }
+        "approved" | "completed" => json_err(StatusCode::CONFLICT, "already-approved"),
+        "failed" => json_err(StatusCode::CONFLICT, "failed"),
+        "denied" => json_err(StatusCode::CONFLICT, "denied"),
+        _ => return None,
+    })
+}
+
+#[derive(Deserialize)]
+struct TktBody {
+    tkt: String,
+}
+
+async fn deny(
+    State(svc): State<NativeApproval>,
+    headers: HeaderMap,
+    body: Result<Json<TktBody>, JsonRejection>,
+) -> Response {
+    let body = match take_json(body) {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let app_secret = match bearer(&headers) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Ok(tkt) = unb64(&body.tkt) else {
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
+    };
+    if tkt.len() != 16 {
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
+    }
+    let (state, _, _, _) = match load_ticket(svc.store.pool(), &tkt, &app_secret).await {
+        Ok(row) => row,
+        Err(resp) => return resp,
+    };
+    let request_state: Option<String> = sqlx::query_scalar(
+        "SELECT state FROM native_approval_requests WHERE tkt = $1",
+    )
+    .bind(&tkt)
+    .fetch_optional(svc.store.pool())
+    .await
+    .ok()
+    .flatten();
+    let request_terminal = request_state.as_deref().is_some_and(|s| {
+        matches!(s, "denied" | "cancelled" | "expired" | "failed" | "completed")
+    });
+    if request_terminal || (request_state.is_none() && matches!(state.as_str(), "used" | "cancelled" | "expired")) {
+        return json_err(StatusCode::CONFLICT, "terminal");
+    }
+    let _ = sqlx::query("UPDATE native_approval_tickets SET state = 'cancelled' WHERE tkt = $1")
+        .bind(&tkt)
+        .execute(svc.store.pool())
+        .await;
+    if request_state.is_some() {
+        let _ = sqlx::query(
+            "UPDATE native_approval_requests SET state = 'denied'
+             WHERE tkt = $1 AND state IN ('attached', 'approved', 'created')",
+        )
+        .bind(&tkt)
+        .execute(svc.store.pool())
+        .await;
+    }
+    Json(json!({ "state": "denied" })).into_response()
+}
+
+#[derive(Deserialize)]
+struct CreateBody {
+    purpose: String,
+    client_id: Option<String>,
+    redirect_uri: Option<String>,
+    code_challenge: Option<String>,
+    scope: Option<String>,
+    nonce: Option<String>,
+    state: Option<String>,
+}
+
+async fn create_request(
+    State(svc): State<NativeApproval>,
+    headers: HeaderMap,
+    body: Result<Json<CreateBody>, JsonRejection>,
+) -> Response {
+    let body = match take_json(body) {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    if body.purpose != PURPOSE_FIRST_PARTY
+        || body.client_id.is_some()
+        || body.redirect_uri.is_some()
+        || body.code_challenge.is_some()
+        || body.scope.is_some()
+        || body.nonce.is_some()
+        || body.state.is_some()
+    {
+        return json_err(StatusCode::BAD_REQUEST, "purpose");
+    }
+    let now = svc.now();
+    let source = source_of(&headers, None);
+    if admit(svc.store.pool(), &source, now).await.is_err() {
+        return json_err(StatusCode::TOO_MANY_REQUESTS, "rate-limited");
+    }
+    let (secret, set_cookie) = match cookie_secret(&headers) {
+        Some(existing) => (existing, HeaderMap::new()),
+        None => {
+            let secret = random(32);
+            let headers = set_bind_cookie(&secret);
+            (secret, headers)
+        }
+    };
+    let req = random(16);
+    let srv = random(32);
+    let exp = now + REQUEST_TTL;
+    if sqlx::query(
+        "INSERT INTO native_approval_requests
+            (req, purpose, srv, bind, state, exp, client_id, redirect_uri, code_challenge, scope, nonce, oauth_state, rp_state)
+         VALUES ($1, $2, $3, $4, 'created', $5, $6, $7, $8, $9, $10, $11, $12)",
+    )
+    .bind(req.as_slice())
+    .bind(&body.purpose)
+    .bind(srv.as_slice())
+    .bind(sha256(&secret).as_slice())
+    .bind(exp as i64)
+    .bind(&body.client_id)
+    .bind(&body.redirect_uri)
+    .bind(&body.code_challenge)
+    .bind(&body.scope)
+    .bind(&body.nonce)
+    .bind(&body.state)
+    .bind(body.state.as_deref().map(|s| sha256(s.as_bytes()).to_vec()))
+    .execute(svc.store.pool())
+    .await
+    .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let mut response = Json(json!({ "req": b64(&req) })).into_response();
+    response.headers_mut().extend(set_cookie);
+    response
+}
+
+/// Park a validated `/authorize` as an OIDC request. The browser is sent
+/// to the waiting page. The passkey form is not used for this request.
+pub async fn park_authorize(
+    svc: &NativeApproval,
+    pending: PendingAuthorization,
+    headers: &HeaderMap,
+) -> Response {
+    for text in [
+        pending.client_id.as_str(),
+        pending.redirect_uri.as_str(),
+        pending.code_challenge.as_str(),
+        pending.scope.as_str(),
+    ] {
+        if let Err(code) = text_ok(text) {
+            return json_err(StatusCode::BAD_REQUEST, code);
+        }
+    }
+    if let Some(nonce) = &pending.nonce {
+        if let Err(code) = text_ok(nonce) {
+            return json_err(StatusCode::BAD_REQUEST, code);
+        }
+    }
+    let now = svc.now();
+    let (secret, set_cookie) = match cookie_secret(headers) {
+        Some(existing) => (existing, HeaderMap::new()),
+        None => {
+            let secret = random(32);
+            (secret.clone(), set_bind_cookie(&secret))
+        }
+    };
+    let req = random(16);
+    let srv = random(32);
+    if sqlx::query(
+        "INSERT INTO native_approval_requests
+            (req, purpose, srv, bind, state, exp, client_id, redirect_uri, code_challenge, scope, nonce, oauth_state, rp_state)
+         VALUES ($1, 'oidc-authorization', $2, $3, 'created', $4, $5, $6, $7, $8, $9, $10, $11)",
+    )
+    .bind(req.as_slice())
+    .bind(srv.as_slice())
+    .bind(sha256(&secret).as_slice())
+    .bind((now + REQUEST_TTL) as i64)
+    .bind(&pending.client_id)
+    .bind(&pending.redirect_uri)
+    .bind(&pending.code_challenge)
+    .bind(&pending.scope)
+    .bind(&pending.nonce)
+    .bind(&pending.state)
+    .bind(pending.state.as_deref().map(|s| sha256(s.as_bytes()).to_vec()))
+    .execute(svc.store.pool())
+    .await
+    .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let mut response = Html(wait_html(&svc.issuer)).into_response();
+    response.headers_mut().extend(set_cookie);
+    response
+}
+
+fn wait_html(issuer: &str) -> String {
+    format!(
+        "<!doctype html><title>Use the IdentiKey app</title>\
+         <p>Use the IdentiKey app on this computer.</p>\
+         <p><a href=\"identikey://native-approval?iss={issuer}\">Open the app</a></p>"
+    )
+}
+
+async fn wait_page(State(svc): State<NativeApproval>) -> Html<String> {
+    Html(wait_html(&svc.issuer))
+}
+
+fn attach_html() -> String {
+    r#"<!doctype html>
+<title>Attach this browser</title>
+<p id="msg">Attaching this browser.</p>
+<script>
+const hash = location.hash.startsWith('#') ? location.hash.slice(1) : '';
+history.replaceState(null, '', location.pathname + location.search);
+const dot = hash.indexOf('.');
+if (dot < 1) {
+  document.getElementById('msg').textContent = 'This page has no ticket.';
+} else {
+  const tkt = hash.slice(0, dot);
+  const attach_secret = hash.slice(dot + 1);
+  fetch('/native-approval/claim', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tkt, attach_secret })
+  }).then(r => r.json()).then(body => {
+    document.getElementById('msg').textContent = body.xid
+      ? 'Claimed for ' + body.xid + '. Choose the sign-in to attach.'
+      : (body.error || 'Claim failed.');
+  });
+}
+</script>"#
+        .to_string()
+}
+
+async fn attach_page() -> Html<String> {
+    Html(attach_html())
+}
+
+#[derive(Deserialize)]
+struct ClaimBody {
+    tkt: String,
+    attach_secret: String,
+}
+
+async fn claim(
+    State(svc): State<NativeApproval>,
+    headers: HeaderMap,
+    body: Result<Json<ClaimBody>, JsonRejection>,
+) -> Response {
+    let body = match take_json(body) {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let Ok(tkt) = unb64(&body.tkt) else {
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
+    };
+    let Ok(secret) = unb64(&body.attach_secret) else {
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
+    };
+    if secret.len() != 32 {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    }
+    let Some(browser) = cookie_secret(&headers) else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    let row: Option<(String, Vec<u8>, Vec<u8>, i64)> = sqlx::query_as(
+        "SELECT state, attach_secret_hash, xid, exp FROM native_approval_tickets WHERE tkt = $1",
+    )
+    .bind(&tkt)
+    .fetch_optional(svc.store.pool())
+    .await
+    .unwrap_or(None);
+    let Some((state, hash, xid, exp)) = row else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    if hash.as_slice() != sha256(&secret).as_slice() {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    }
+    if (exp as u64) < svc.now() {
+        return json_err(StatusCode::CONFLICT, "expired");
+    }
+    if state != "minted" {
+        let _ = sqlx::query("UPDATE native_approval_tickets SET state = 'cancelled' WHERE tkt = $1")
+            .bind(&tkt)
+            .execute(svc.store.pool())
+            .await;
+        let _ = sqlx::query(
+            "UPDATE native_approval_requests SET state = 'cancelled' WHERE tkt = $1 AND state <> 'completed'",
+        )
+        .bind(&tkt)
+        .execute(svc.store.pool())
+        .await;
+        return json_err(StatusCode::CONFLICT, "cancelled");
+    }
+    let bind = sha256(&browser);
+    let _ = sqlx::query(
+        "UPDATE native_approval_tickets SET state = 'claimed', claimed_bind = $2 WHERE tkt = $1 AND state = 'minted'",
+    )
+    .bind(&tkt)
+    .bind(bind.as_slice())
+    .execute(svc.store.pool())
+    .await;
+    let text = Xid::from_bytes(xid.as_slice().try_into().unwrap_or([0; 32])).to_string();
+    Json(json!({ "state": "claimed", "xid": text })).into_response()
+}
+
+#[derive(Deserialize)]
+struct AttachBody {
+    tkt: String,
+    req: String,
+    attach_secret: String,
+}
+
+/// Which attach binding failed. A wrong secret does not cancel the ticket.
+#[derive(Debug, PartialEq, Eq)]
+enum AttachFailure {
+    Secret,
+    ClaimCookie,
+    RequestBind,
+}
+
+fn classify_attach(
+    attach_secret: &[u8],
+    stored_secret_hash: &[u8],
+    cookie: &[u8],
+    claimed_bind: Option<&[u8]>,
+    request_bind: &[u8],
+) -> Option<AttachFailure> {
+    if sha256(attach_secret).as_slice() != stored_secret_hash {
+        return Some(AttachFailure::Secret);
+    }
+    let cookie_hash = sha256(cookie);
+    match claimed_bind {
+        Some(claimed) if claimed == cookie_hash.as_slice() => {}
+        _ => return Some(AttachFailure::ClaimCookie),
+    }
+    if cookie_hash.as_slice() != request_bind {
+        return Some(AttachFailure::RequestBind);
+    }
+    None
+}
+
+async fn cancel_ticket(pool: &sqlx::PgPool, tkt: &[u8]) -> Response {
+    let _ = sqlx::query("UPDATE native_approval_tickets SET state = 'cancelled' WHERE tkt = $1")
+        .bind(tkt)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query(
+        "UPDATE native_approval_requests SET state = 'cancelled' WHERE tkt = $1 AND state <> 'completed'",
+    )
+    .bind(tkt)
+    .execute(pool)
+    .await;
+    json_err(StatusCode::CONFLICT, "cancelled")
+}
+
+async fn attach(
+    State(svc): State<NativeApproval>,
+    headers: HeaderMap,
+    body: Result<Json<AttachBody>, JsonRejection>,
+) -> Response {
+    let body = match take_json(body) {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let Some(browser) = cookie_secret(&headers) else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    let Ok(tkt) = unb64(&body.tkt) else {
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
+    };
+    let Ok(req) = unb64(&body.req) else {
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
+    };
+    let Ok(attach_secret) = unb64(&body.attach_secret) else {
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
+    };
+    if attach_secret.len() != 32 {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    let ticket: Option<(String, Vec<u8>, Option<Vec<u8>>)> = sqlx::query_as(
+        "SELECT state, attach_secret_hash, claimed_bind FROM native_approval_tickets WHERE tkt = $1",
+    )
+    .bind(&tkt)
+    .fetch_optional(svc.store.pool())
+    .await
+    .unwrap_or(None);
+    let Some((ticket_state, secret_hash, claimed)) = ticket else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    if sha256(&attach_secret).as_slice() != secret_hash.as_slice() {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    }
+    let request: Option<(String, Vec<u8>, i64)> = sqlx::query_as(
+        "SELECT state, bind, created_at_epoch FROM (
+            SELECT state, bind, extract(epoch from created_at)::bigint AS created_at_epoch
+            FROM native_approval_requests WHERE req = $1
+         ) s",
+    )
+    .bind(&req)
+    .fetch_optional(svc.store.pool())
+    .await
+    .unwrap_or(None);
+    let Some((state, stored_bind, created)) = request else {
+        return json_err(StatusCode::BAD_REQUEST, "mismatch");
+    };
+    if classify_attach(
+        &attach_secret,
+        &secret_hash,
+        &browser,
+        claimed.as_deref(),
+        &stored_bind,
+    )
+    .is_some()
+    {
+        return cancel_ticket(svc.store.pool(), &tkt).await;
+    }
+    if state != "created" {
+        let _ = sqlx::query("UPDATE native_approval_requests SET state = 'cancelled' WHERE req = $1")
+            .bind(&req)
+            .execute(svc.store.pool())
+            .await;
+        return json_err(StatusCode::CONFLICT, "cancelled");
+    }
+    if ticket_state != "claimed" {
+        return cancel_ticket(svc.store.pool(), &tkt).await;
+    }
+    let now = svc.now();
+    if now.saturating_sub(created as u64) > REQUEST_TTL {
+        return json_err(StatusCode::CONFLICT, "expired");
+    }
+    let exp = now + ATTACH_WINDOW;
+    let updated = sqlx::query(
+        "UPDATE native_approval_requests
+         SET state = 'attached', tkt = $2, iat = $3, exp = $4
+         WHERE req = $1 AND state = 'created'",
+    )
+    .bind(&req)
+    .bind(&tkt)
+    .bind(now as i64)
+    .bind(exp as i64)
+    .execute(svc.store.pool())
+    .await;
+    let Ok(updated) = updated else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if updated.rows_affected() != 1 {
+        return json_err(StatusCode::CONFLICT, "cancelled");
+    }
+    let _ = sqlx::query(
+        "UPDATE native_approval_tickets SET state = 'attached' WHERE tkt = $1 AND state = 'claimed'",
+    )
+    .bind(&tkt)
+    .execute(svc.store.pool())
+    .await;
+    Json(json!({ "state": "attached" })).into_response()
+}
+
+#[derive(Deserialize)]
+struct ReqQuery {
+    req: String,
+}
+
+async fn status(State(svc): State<NativeApproval>, Query(q): Query<ReqQuery>, headers: HeaderMap) -> Response {
+    let Some(browser) = cookie_secret(&headers) else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    let Ok(req) = unb64(&q.req) else {
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
+    };
+    let row: Option<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT state, bind FROM native_approval_requests WHERE req = $1",
+    )
+    .bind(&req)
+    .fetch_optional(svc.store.pool())
+    .await
+    .unwrap_or(None);
+    let Some((state, bind)) = row else {
+        return json_err(StatusCode::BAD_REQUEST, "mismatch");
+    };
+    if bind.as_slice() != sha256(&browser).as_slice() {
+        return json_err(StatusCode::CONFLICT, "mismatch");
+    }
+    Json(json!({ "state": state })).into_response()
+}
+
+async fn cancel(
+    State(svc): State<NativeApproval>,
+    headers: HeaderMap,
+    body: Result<Json<ReqQuery>, JsonRejection>,
+) -> Response {
+    let body = match take_json(body) {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let Some(browser) = cookie_secret(&headers) else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    let Ok(req) = unb64(&body.req) else {
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
+    };
+    let _ = sqlx::query(
+        "UPDATE native_approval_requests SET state = 'cancelled'
+         WHERE req = $1 AND bind = $2 AND state NOT IN ('completed', 'failed')",
+    )
+    .bind(&req)
+    .bind(sha256(&browser).as_slice())
+    .execute(svc.store.pool())
+    .await;
+    let _ = sqlx::query(
+        "UPDATE native_approval_tickets SET state = 'cancelled'
+         WHERE tkt = (SELECT tkt FROM native_approval_requests WHERE req = $1 AND bind = $2)
+           AND state NOT IN ('used', 'expired')",
+    )
+    .bind(&req)
+    .bind(sha256(&browser).as_slice())
+    .execute(svc.store.pool())
+    .await;
+    Json(json!({ "state": "cancelled" })).into_response()
+}
+
+async fn fail_completion(mut tx: sqlx::Transaction<'_, sqlx::Postgres>, req: &[u8]) -> Response {
+    let _ = sqlx::query("UPDATE native_approval_requests SET state = 'failed' WHERE req = $1")
+        .bind(req)
+        .execute(&mut *tx)
+        .await;
+    let _ = sqlx::query(
+        "UPDATE native_approval_tickets SET state = 'cancelled'
+         WHERE tkt = (SELECT tkt FROM native_approval_requests WHERE req = $1)
+           AND state = 'attached'",
+    )
+    .bind(req)
+    .execute(&mut *tx)
+    .await;
+    let _ = tx.commit().await;
+    json_err(StatusCode::CONFLICT, "authority-changed")
+}
+
+async fn complete(
+    State(svc): State<NativeApproval>,
+    headers: HeaderMap,
+    body: Result<Json<ReqQuery>, JsonRejection>,
+) -> Response {
+    let body = match take_json(body) {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let Some(browser) = cookie_secret(&headers) else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
+    let Ok(req) = unb64(&body.req) else {
+        return json_err(StatusCode::BAD_REQUEST, "mismatch");
+    };
+    let mut tx = match svc.store.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let _ = sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(LOCK_TIMEOUT)
+        .execute(&mut *tx)
+        .await;
+    let row: Option<(String, Vec<u8>, Option<i64>, Option<Vec<u8>>, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>, Option<String>, Option<Vec<u8>>)> = sqlx::query_as(
+        "SELECT state, bind, exp, xid, purpose, client_id, redirect_uri, code_challenge, scope, nonce, oauth_state, transcript, sig_alg, sig
+         FROM native_approval_requests WHERE req = $1 FOR UPDATE",
+    )
+    .bind(&req)
+    .fetch_optional(&mut *tx)
+    .await
+    .ok()
+    .flatten();
+    let Some((state, bind, exp, xid, purpose, client_id, redirect, challenge, scope, nonce, oauth_state, transcript, _sig_alg, _sig)) = row else {
+        return json_err(StatusCode::BAD_REQUEST, "mismatch");
+    };
+    if bind.as_slice() != sha256(&browser).as_slice() {
+        return json_err(StatusCode::CONFLICT, "mismatch");
+    }
+    if state == "completed" {
+        return json_err(StatusCode::CONFLICT, "already-completed");
+    }
+    if state != "approved" {
+        return json_err(StatusCode::CONFLICT, "mismatch");
+    }
+    let now = svc.now();
+    if exp.unwrap_or(0) < now as i64 {
+        let _ = sqlx::query("UPDATE native_approval_requests SET state = 'expired' WHERE req = $1")
+            .bind(&req)
+            .execute(&mut *tx)
+            .await;
+        let _ = sqlx::query(
+            "UPDATE native_approval_tickets SET state = 'expired'
+             WHERE tkt = (SELECT tkt FROM native_approval_requests WHERE req = $1)",
+        )
+        .bind(&req)
+        .execute(&mut *tx)
+        .await;
+        let _ = tx.commit().await;
+        return json_err(StatusCode::CONFLICT, "expired");
+    }
+    let Some(xid) = xid else {
+        return json_err(StatusCode::CONFLICT, "unknown-xid");
+    };
+    let xid_bytes: [u8; 32] = match xid.as_slice().try_into() {
+        Ok(v) => v,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if let Err(resp) = lock_xid(&mut tx, &xid_bytes).await {
+        return resp;
+    }
+    let authority = match NativeAuthority::authority_for_update(&mut tx, &xid_bytes, now, true).await {
+        Ok(a) => a,
+        Err(AuthorityError::Busy) => return json_err(StatusCode::SERVICE_UNAVAILABLE, "busy"),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let parsed = transcript.as_deref().and_then(|b| ApprovalTranscript::from_bytes(b).ok());
+    let Some(parsed) = parsed else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if !authority.permits(parsed.key.alg_tag(), parsed.key.bytes(), "auth", now) {
+        return fail_completion(tx, &req).await;
+    }
+    let Authority::Active { state: head, .. } = &authority else {
+        return fail_completion(tx, &req).await;
+    };
+    let id = Uuid::new_v4();
+    if sqlx::query(
+        "INSERT INTO native_approval_provenance
+            (id, xid, key_alg, key_bytes, fingerprint, state_at_approval, state_at_completion, purpose, mode, req, client_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'local', $9, $10)",
+    )
+    .bind(id)
+    .bind(xid_bytes.as_slice())
+    .bind(parsed.key.alg_tag())
+    .bind(parsed.key.bytes())
+    .bind(sha256(&parsed.key.encoded()).as_slice())
+    .bind(parsed.authority_state.as_slice())
+    .bind(head.as_slice())
+    .bind(&purpose)
+    .bind(&req)
+    .bind(&client_id)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    if sqlx::query("UPDATE native_approval_requests SET state = 'completed' WHERE req = $1 AND state = 'approved'")
+        .bind(&req)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    if tx.commit().await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let xid = Xid::from_bytes(xid_bytes);
+    if purpose == PURPOSE_FIRST_PARTY {
+        let Ok(token) = svc.accounts.issue(xid) else {
+            return json_err(StatusCode::CONFLICT, "start-again");
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::SET_COOKIE, crate::account::set_cookie(&token, true));
+        return (headers, Json(json!({ "state": "completed", "session": true }))).into_response();
+    }
+    let pending = PendingAuthorization {
+        client_id: client_id.unwrap_or_default(),
+        redirect_uri: redirect.unwrap_or_default(),
+        code_challenge: challenge.unwrap_or_default(),
+        state: oauth_state,
+        nonce,
+        scope: scope.unwrap_or_else(|| "openid".into()),
+    };
+    match svc.provider.issue_code(&pending, xid) {
+        Ok(code) => {
+            let hash = sha256(code.as_bytes());
+            let _ = sqlx::query(
+                "INSERT INTO native_approval_issued (code_hash, provenance_id) VALUES ($1, $2)",
+            )
+            .bind(hash.as_slice())
+            .bind(id)
+            .execute(svc.store.pool())
+            .await;
+            let mut url = format!("{}?code={}", pending.redirect_uri, code);
+            if let Some(state) = &pending.state {
+                url.push_str("&state=");
+                url.push_str(state);
+            }
+            Json(json!({ "state": "completed", "redirect": url })).into_response()
+        }
+        Err(_) => json_err(StatusCode::CONFLICT, "start-again"),
+    }
+}
+
+/// Account page for a native identity that has no custody row.
+pub async fn native_account_html(store: &KeysStore, xid: Xid) -> Option<String> {
+    let authority = NativeAuthority::new(store.pool().clone())
+        .authority_snapshot(xid.as_bytes(), unix_now(), true)
+        .await
+        .ok()?;
+    let Authority::Active { operational, .. } = authority else {
+        return None;
+    };
+    let mut keys = String::new();
+    for op in operational {
+        keys.push_str(&format!(
+            "<li>{} {} ({})</li>",
+            op.alg,
+            b64(&op.key),
+            op.privileges.join(", ")
+        ));
+    }
+    Some(format!(
+        "<!doctype html><title>Your account — IdentiKey</title>\
+         <h1>Your account</h1>\
+         <p>Custody: only you, no recovery.</p>\
+         <p>This identity has no hosted signing key.</p>\
+         <ul>{keys}</ul>"
+    ))
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod attach_checks {
+    use super::{authority_refusal, classify_attach, sha256, text_ok, AttachFailure};
+    use identikey_keys::native_authority::{Authority, Operational};
+
+    #[test]
+    fn a_wrong_secret_is_not_a_cancel_cause() {
+        let secret = [1u8; 32];
+        let cookie = [2u8; 32];
+        let secret_hash = sha256(&secret);
+        let cookie_hash = sha256(&cookie);
+        let failure = classify_attach(&[9u8; 32], &secret_hash, &cookie, Some(&cookie_hash), &cookie_hash);
+        assert_eq!(failure, Some(AttachFailure::Secret));
+    }
+
+    #[test]
+    fn each_binding_failure_is_distinct() {
+        let secret = [1u8; 32];
+        let cookie = [2u8; 32];
+        let secret_hash = sha256(&secret);
+        let cookie_hash = sha256(&cookie);
+        assert_eq!(
+            classify_attach(&secret, &secret_hash, &cookie, Some(&cookie_hash), &cookie_hash),
+            None
+        );
+        assert_eq!(
+            classify_attach(&[9u8; 32], &secret_hash, &cookie, Some(&cookie_hash), &cookie_hash),
+            Some(AttachFailure::Secret)
+        );
+        let other = sha256(&[3u8; 32]);
+        assert_eq!(
+            classify_attach(&secret, &secret_hash, &cookie, Some(other.as_slice()), &cookie_hash),
+            Some(AttachFailure::ClaimCookie)
+        );
+        assert_eq!(
+            classify_attach(&secret, &secret_hash, &cookie, None, &cookie_hash),
+            Some(AttachFailure::ClaimCookie)
+        );
+        assert_eq!(
+            classify_attach(&secret, &secret_hash, &cookie, Some(&cookie_hash), other.as_slice()),
+            Some(AttachFailure::RequestBind)
+        );
+    }
+
+    fn active(head: [u8; 32], key: &[u8]) -> Authority {
+        Authority::Active {
+            xid: [1u8; 32],
+            state: head,
+            head_seq: 1,
+            operational: vec![Operational {
+                alg: "ed25519".into(),
+                key: key.to_vec(),
+                privileges: vec!["auth".into()],
+                not_before: None,
+                not_after: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn key_not_authorized_requires_a_matching_active_head() {
+        let head = [0x22u8; 32];
+        let key = [0x33u8; 32];
+        let other = [0x44u8; 32];
+        assert_eq!(
+            authority_refusal(&active(head, &key), &head, "ed25519", &other, 1),
+            Some("key-not-authorized")
+        );
+        assert_eq!(authority_refusal(&active(head, &key), &head, "ed25519", &key, 1), None);
+        for authority in [
+            Authority::Unknown,
+            Authority::NotNative,
+            Authority::None { status: "conflicted".into(), reason: "fork".into() },
+            Authority::None { status: "superseded".into(), reason: "rotated".into() },
+            active(other, &key),
+        ] {
+            assert_eq!(
+                authority_refusal(&authority, &head, "ed25519", &key, 1),
+                Some("stale-state"),
+                "{authority:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn overlong_and_non_nfc_text_are_refused_before_storage() {
+        assert_eq!(text_ok(&"a".repeat(2048)), Ok(()));
+        assert_eq!(text_ok(&"a".repeat(2049)), Err("text-length"));
+        assert_eq!(text_ok("e\u{0301}"), Err("not-canonical"));
+        assert_eq!(text_ok("é"), Ok(()));
+    }
+}
