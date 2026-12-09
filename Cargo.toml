@@ -72,7 +72,7 @@ identikey-keys = { path = "crates/identikey-keys", version = "0.1.0" }
 identikey-oidc = { path = "crates/identikey-oidc", version = "0.1.0" }
 identikey-recovery = { path = "crates/identikey-recovery", version = "0.1.0" }
 # Pinned to the accepted native-state verifier. Cargo.lock records the same rev.
-identikey-auth = { git = "https://github.com/identikey/identikey-protocol.git", rev = "1da223aaea47bb40494d1a5f902a0e959a033b4a", version = "0.1.0" }
+identikey-auth = { git = "https://github.com/identikey/identikey-protocol.git", rev = "0bf0ba249e2fb8ace0abe2711b02174463b1444d", version = "0.1.0" }
 identikey-log = { git = "https://github.com/identikey/identikey-protocol.git", rev = "1da223aaea47bb40494d1a5f902a0e959a033b4a", version = "0.1.0" }
 # The group verifier (identikey-group-v1). The registrar calls it and
 # re-implements none of its checks (openspec group-registrar).
