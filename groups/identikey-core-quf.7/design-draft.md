@@ -584,7 +584,7 @@ rows. GET is 404 because there is no history, and a seed fills it.
 | GET | the bundle | 404 | 404 |
 | POST one record | the verifier's outcome and `have` | `refused:not-linked`, after the marker check and nothing else | the same bytes, the same work |
 | PUT seed, document does not name this host | `refused:not-declared` | the same | the same |
-| PUT seed, chain verified, document names this host | `seeded` | `seeded`. The host now serves it | `seeded`. The host now serves it |
+| PUT seed, chain verified, document names this host | `seeded`, or `conflict` / `retained` (3.2 outcome table) | `seeded`, or `conflict` / `retained` when what it held disagrees (3.2 outcome table). The host now serves it | `seeded`. The host now serves it |
 | issuer-sync without a ticket, a matching transcript, a verifying signature, and a verified chain whose head lists the key | `not-synced` | the same | the same |
 | issuer-sync with all of those | `synced` or `not-synced` | `synced` or `not-synced` | `synced` |
 
