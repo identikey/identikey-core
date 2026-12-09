@@ -52,7 +52,7 @@ pub async fn begin(
     headers: HeaderMap,
     Json(body): Json<BeginBody>,
 ) -> Response {
-    let Some(xid) = signed_in_xid(&state, &headers) else {
+    let Some(xid) = signed_in_xid(&state, &headers).await else {
         return no_store(oauth_error(
             StatusCode::UNAUTHORIZED,
             "access_denied",

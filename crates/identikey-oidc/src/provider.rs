@@ -159,6 +159,7 @@ struct AuthCode {
     used: bool,
     expires_at: Instant,
     issued_access: Option<String>,
+    provenance: Option<uuid::Uuid>,
 }
 
 struct AccessGrant {
@@ -172,7 +173,14 @@ struct RefreshGrant {
     client_id: String,
     xid: Xid,
     sub: String,
+    provenance: Option<uuid::Uuid>,
 }
+
+type NativeRecheck = std::sync::Arc<
+    dyn Fn(uuid::Uuid) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>
+        + Send
+        + Sync,
+>;
 
 pub struct Provider {
     issuer: String,
@@ -184,6 +192,7 @@ pub struct Provider {
     /// SHA-256 of the refresh token → grant. The raw token is never stored.
     refresh: Mutex<HashMap<[u8; 32], RefreshGrant>>,
     refresh_pool: Option<sqlx::PgPool>,
+    native_recheck: Mutex<Option<NativeRecheck>>,
     devices: Mutex<DeviceSessions>,
     challenges: ChallengeIssuer,
     nonces: Mutex<InMemoryNonceStore>,
@@ -215,15 +224,21 @@ impl Provider {
             access: Mutex::new(HashMap::new()),
             refresh: Mutex::new(HashMap::new()),
             refresh_pool: None,
+            native_recheck: Mutex::new(None),
             devices: Mutex::new(DeviceSessions::new()),
             nonces: Mutex::new(InMemoryNonceStore::new()),
             subjects: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Production refresh sessions share the account database, so replacing a
-    /// service VM does not sign every relying party out. Only token hashes persist.
-    #[must_use]
+    /// Install the check that ends a refresh session when its approving key
+    /// is no longer authorized. The callback is stored; nothing is returned.
+    pub fn set_native_recheck(&self, check: NativeRecheck) {
+        if let Ok(mut slot) = self.native_recheck.lock() {
+            *slot = Some(check);
+        }
+    }
+
     pub fn with_refresh_pool(mut self, pool: sqlx::PgPool) -> Self {
         self.refresh_pool = Some(pool);
         self
@@ -363,6 +378,7 @@ impl Provider {
                 used: false,
                 expires_at: Instant::now() + CODE_TTL,
                 issued_access: None,
+                provenance: None,
             },
         );
         Ok(code)
@@ -375,6 +391,15 @@ impl Provider {
         &self,
         pending: &PendingAuthorization,
         xid: Xid,
+    ) -> Result<String, OidcError> {
+        self.issue_code_with_provenance(pending, xid, None)
+    }
+
+    pub fn issue_code_with_provenance(
+        &self,
+        pending: &PendingAuthorization,
+        xid: Xid,
+        provenance: Option<uuid::Uuid>,
     ) -> Result<String, OidcError> {
         let code = random_token()?;
         let mut codes = lock(&self.codes)?;
@@ -389,6 +414,7 @@ impl Provider {
                 used: false,
                 expires_at: Instant::now() + CODE_TTL,
                 issued_access: None,
+                provenance,
             },
         );
         Ok(code)
@@ -606,7 +632,9 @@ impl Provider {
                 "authorization pending",
             )),
             Poll::SlowDown => Err(OidcError::new("slow_down", "polling too frequently")),
-            Poll::Ready { client_id, xid } => self.mint_tokens(&client_id, xid, None, None).await,
+            Poll::Ready { client_id, xid } => {
+                self.mint_tokens(&client_id, xid, None, None, None).await
+            }
         }
     }
 
@@ -644,7 +672,7 @@ impl Provider {
         let xid = self
             .subject_for(&verified.public_key)
             .ok_or_else(|| OidcError::invalid_grant("unknown subject"))?;
-        self.mint_tokens(&client.id, xid, None, None).await
+        self.mint_tokens(&client.id, xid, None, None, None).await
     }
 
     fn subject_for(&self, public_key: &ClassicalPublicKey) -> Option<Xid> {
@@ -667,7 +695,7 @@ impl Provider {
         let client_id = client.id.as_str();
         let redirect = req.redirect_uri.as_deref().unwrap_or("");
 
-        let (xid, nonce) = {
+        let (xid, nonce, provenance) = {
             let mut codes = lock(&self.codes)?;
             let entry = codes
                 .get_mut(code)
@@ -715,12 +743,13 @@ impl Provider {
 
             let xid = entry.xid;
             let nonce = entry.nonce.clone();
+            let provenance = entry.provenance;
             entry.used = true;
-            (xid, nonce)
+            (xid, nonce, provenance)
         };
 
         let issued = self
-            .mint_tokens(client_id, xid, nonce.as_deref(), None)
+            .mint_tokens(client_id, xid, nonce.as_deref(), None, provenance)
             .await?;
         {
             let mut codes = lock(&self.codes)?;
@@ -752,8 +781,25 @@ impl Provider {
         }
         let client = self.authenticate(req, &grant.client_id)?;
         ensure_grant(&client, GRANT_REFRESH_TOKEN)?;
-        self.mint_tokens(&grant.client_id, grant.xid, None, Some(hashed))
-            .await
+        if let Some(id) = grant.provenance {
+            let check = self.native_recheck.lock().ok().and_then(|slot| slot.clone());
+            if let Some(check) = check {
+                if !check(id).await {
+                    let _ = self.revoke(presented).await;
+                    return Err(OidcError::invalid_grant(
+                        "approving key is no longer authorized",
+                    ));
+                }
+            }
+        }
+        self.mint_tokens(
+            &grant.client_id,
+            grant.xid,
+            None,
+            Some(hashed),
+            grant.provenance,
+        )
+        .await
     }
 
     async fn mint_tokens(
@@ -762,6 +808,7 @@ impl Provider {
         xid: Xid,
         nonce: Option<&str>,
         previous: Option<[u8; 32]>,
+        provenance: Option<uuid::Uuid>,
     ) -> Result<TokenResponse, OidcError> {
         let client = self
             .client(client_id)
@@ -780,6 +827,7 @@ impl Provider {
                 client_id: client_id.to_owned(),
                 xid,
                 sub: sub.clone(),
+                provenance,
             },
             previous,
         )
@@ -838,17 +886,18 @@ impl Provider {
     async fn lookup_refresh(&self, token: &str) -> Result<Option<RefreshGrant>, OidcError> {
         let hash = hash_token(token);
         if let Some(pool) = &self.refresh_pool {
-            let row: Option<(String, Vec<u8>, String)> = sqlx::query_as(
-                "SELECT client_id, xid, sub FROM oidc_refresh_sessions WHERE issuer = $1 AND token_hash = $2"
+            let row: Option<(String, Vec<u8>, String, Option<uuid::Uuid>)> = sqlx::query_as(
+                "SELECT client_id, xid, sub, provenance_id FROM oidc_refresh_sessions WHERE issuer = $1 AND token_hash = $2"
             ).bind(&self.issuer).bind(hash.as_slice()).fetch_optional(pool).await
                 .map_err(refresh_store_error)?;
-            row.map(|(client_id, bytes, sub)| {
+            row.map(|(client_id, bytes, sub, provenance)| {
                 let xid = Xid::try_from_slice(&bytes)
                     .map_err(|_| OidcError::server_error("invalid refresh session identity"))?;
                 Ok(RefreshGrant {
                     client_id,
                     xid,
                     sub,
+                    provenance,
                 })
             })
             .transpose()
@@ -877,9 +926,10 @@ impl Provider {
                 }
             } else {
                 sqlx::query(
-                    "INSERT INTO oidc_refresh_sessions (issuer, token_hash, client_id, xid, sub) VALUES ($1, $2, $3, $4, $5)"
+                    "INSERT INTO oidc_refresh_sessions (issuer, token_hash, client_id, xid, sub, provenance_id) VALUES ($1, $2, $3, $4, $5, $6)"
                 ).bind(&self.issuer).bind(hash.as_slice()).bind(&grant.client_id)
                     .bind(grant.xid.as_bytes().as_slice()).bind(&grant.sub)
+                    .bind(grant.provenance)
                     .execute(pool).await.map_err(refresh_store_error)?;
             }
         } else {
@@ -1290,7 +1340,7 @@ mod tests {
     #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
     async fn durable_refresh_survives_restart_rotation_and_revocation(pool: sqlx::PgPool) {
         let p = provider().with_refresh_pool(pool.clone());
-        let first = p.mint_tokens("smoke", xid(), None, None).await.unwrap();
+        let first = p.mint_tokens("smoke", xid(), None, None, None).await.unwrap();
         let refresh = first.refresh_token.unwrap();
         let initial_sub = p.introspect(&refresh).await.sub;
         let hash: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM oidc_refresh_sessions")
@@ -1343,7 +1393,7 @@ mod tests {
     async fn durable_refresh_has_one_winner_across_server_instances(pool: sqlx::PgPool) {
         let a = provider().with_refresh_pool(pool.clone());
         let b = provider().with_refresh_pool(pool.clone());
-        let first = a.mint_tokens("smoke", xid(), None, None).await.unwrap();
+        let first = a.mint_tokens("smoke", xid(), None, None, None).await.unwrap();
         let refresh = first.refresh_token.unwrap();
         let req = refresh_request(&refresh);
         let (left, right) = tokio::join!(a.token(&req), b.token(&req));
@@ -1366,7 +1416,7 @@ mod tests {
     #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
     async fn failed_rotation_preserves_previous_session(pool: sqlx::PgPool) {
         let p = provider().with_refresh_pool(pool.clone());
-        let first = p.mint_tokens("smoke", xid(), None, None).await.unwrap();
+        let first = p.mint_tokens("smoke", xid(), None, None, None).await.unwrap();
         let refresh = first.refresh_token.unwrap();
         // Force the single rotation statement to fail after lookup, then repair.
         sqlx::query("ALTER TABLE oidc_refresh_sessions ADD CONSTRAINT reject_rotation CHECK (false) NOT VALID")

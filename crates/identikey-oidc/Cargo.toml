@@ -30,6 +30,7 @@ hkdf = "0.12"
 base64 = "0.22"
 
 sqlx.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

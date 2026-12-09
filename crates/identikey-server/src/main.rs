@@ -24,6 +24,10 @@ mod group_witness;
 mod local_register;
 mod managed_challenge;
 mod native_approval;
+
+#[cfg(test)]
+#[path = "native_approval_http.rs"]
+mod native_approval_http;
 mod pages;
 mod passkey_metadata;
 mod webauthn;
@@ -517,12 +521,19 @@ fn ceremony_http(err: ceremonies::CeremonyError) -> Response {
 }
 
 /// XID of the first-party account whose session cookie this request carries.
-fn signed_in_xid(state: &AppState, headers: &HeaderMap) -> Option<Xid> {
+async fn signed_in_xid(state: &AppState, headers: &HeaderMap) -> Option<Xid> {
     let cookie = headers
         .get(header::COOKIE)
         .and_then(|value| value.to_str().ok());
     let token = account::parse_cookie(cookie)?;
-    state.accounts.lookup(token).ok().flatten()
+    let (xid, provenance) = state.accounts.lookup_detail(token).ok().flatten()?;
+    if let Some(id) = provenance {
+        if !native_approval::provenance_still_authorized(state.store.pool(), id).await {
+            state.accounts.end(token);
+            return None;
+        }
+    }
+    Some(xid)
 }
 
 /// Mint a first-party account session for `xid` as a `Set-Cookie` value.
@@ -624,7 +635,7 @@ async fn register_begin(
     let Ok(xid) = Xid::parse(&body.xid) else {
         return ceremony_http(ceremonies::CeremonyError::UnknownAccount);
     };
-    if signed_in_xid(&state, &headers) != Some(xid) {
+    if signed_in_xid(&state, &headers).await != Some(xid) {
         return oauth_error(
             StatusCode::FORBIDDEN,
             "access_denied",
@@ -671,7 +682,7 @@ async fn register_finish(
     let Ok(xid) = Xid::parse(&body.xid) else {
         return ceremony_http(ceremonies::CeremonyError::UnknownAccount);
     };
-    if signed_in_xid(&state, &headers) != Some(xid) {
+    if signed_in_xid(&state, &headers).await != Some(xid) {
         return StatusCode::FORBIDDEN.into_response();
     }
     match state
@@ -737,7 +748,7 @@ async fn passkey_nickname(
     Path(id): Path<uuid::Uuid>,
     Json(body): Json<PasskeyNickname>,
 ) -> Response {
-    let Some(xid) = signed_in_xid(&state, &headers) else {
+    let Some(xid) = signed_in_xid(&state, &headers).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     match state
@@ -756,7 +767,7 @@ async fn passkey_revoke(
     Path(id): Path<uuid::Uuid>,
     Json(body): Json<PasskeyRevoke>,
 ) -> Response {
-    let Some(xid) = signed_in_xid(&state, &headers) else {
+    let Some(xid) = signed_in_xid(&state, &headers).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     // This surface manages passkeys only; the shared operation supports all
@@ -815,7 +826,7 @@ fn password_same_origin(state: &AppState, headers: &HeaderMap) -> bool {
 }
 
 async fn password_account_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(xid) = signed_in_xid(&state, &headers) else {
+    let Some(xid) = signed_in_xid(&state, &headers).await else {
         return password_private(StatusCode::UNAUTHORIZED.into_response());
     };
     match state.store.list_devices(xid).await {
@@ -835,7 +846,7 @@ async fn password_attach(
     headers: HeaderMap,
     Form(body): Form<PasswordAttach>,
 ) -> Response {
-    let Some(xid) = signed_in_xid(&state, &headers) else {
+    let Some(xid) = signed_in_xid(&state, &headers).await else {
         return password_private(StatusCode::UNAUTHORIZED.into_response());
     };
     if !password_same_origin(&state, &headers) {
@@ -876,7 +887,7 @@ async fn password_revoke(
     headers: HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> Response {
-    let Some(xid) = signed_in_xid(&state, &headers) else {
+    let Some(xid) = signed_in_xid(&state, &headers).await else {
         return password_private(StatusCode::UNAUTHORIZED.into_response());
     };
     if !password_same_origin(&state, &headers) {
@@ -964,18 +975,7 @@ async fn password_login(
 }
 
 async fn account_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let cookie = headers
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok());
-    let Some(token) = account::parse_cookie(cookie) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            pages::account_signed_out(),
-        )
-            .into_response();
-    };
-    let Ok(Some(xid)) = state.accounts.lookup(token) else {
+    let Some(xid) = signed_in_xid(&state, &headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -1401,6 +1401,7 @@ async fn authorize(
                 accounts: Arc::clone(&state.accounts),
                 issuer: state.provider.issuer().to_string(),
                 now_override: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                fail_issue: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             };
             let pending = identikey_oidc::PendingAuthorization {
                 client_id: params.client_id.clone().unwrap_or_default(),
@@ -2136,8 +2137,22 @@ async fn main() -> Result<(), BoxError> {
         accounts: Arc::clone(&accounts),
         issuer: provider.issuer().to_string(),
         now_override: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        fail_issue: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     if native_approval_on {
+        let pool = store.pool().clone();
+        let sessions = Arc::clone(&accounts);
+        provider.set_native_recheck(Arc::new(move |id| {
+            let pool = pool.clone();
+            let sessions = Arc::clone(&sessions);
+            Box::pin(async move {
+                let ok = native_approval::provenance_still_authorized(&pool, id).await;
+                if !ok {
+                    sessions.end_provenance(id);
+                }
+                ok
+            })
+        }));
         tracing::info!("native approval mounted at /native-approval");
     }
     axum::serve(

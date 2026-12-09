@@ -1657,7 +1657,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "identikey-auth"
 version = "0.1.0"
-source = "git+https://github.com/identikey/identikey-protocol.git?rev=65b2cca024160380ae20123554d14f29118952f7#65b2cca024160380ae20123554d14f29118952f7"
+source = "git+https://github.com/identikey/identikey-protocol.git?rev=85ed618a2120a84621bddea1de586f0a8b295692#85ed618a2120a84621bddea1de586f0a8b295692"
 dependencies = [
  "bc-components",
  "bc-envelope",
@@ -1791,6 +1791,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]

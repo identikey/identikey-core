@@ -16,6 +16,7 @@ const MAX_AGE: &str = "86400";
 struct Slot {
     xid: Xid,
     expires_at: Instant,
+    provenance: Option<Uuid>,
 }
 
 #[derive(Default)]
@@ -25,6 +26,10 @@ pub struct AccountSessions {
 
 impl AccountSessions {
     pub fn issue(&self, xid: Xid) -> Result<String, ()> {
+        self.issue_with(xid, None)
+    }
+
+    pub fn issue_with(&self, xid: Xid, provenance: Option<Uuid>) -> Result<String, ()> {
         let token = Uuid::new_v4().as_simple().to_string();
         let mut map = self.inner.lock().map_err(|_| ())?;
         map.retain(|_, slot| slot.expires_at > Instant::now());
@@ -33,15 +38,28 @@ impl AccountSessions {
             Slot {
                 xid,
                 expires_at: Instant::now() + SESSION_TTL,
+                provenance,
             },
         );
         Ok(token)
     }
 
-    pub fn lookup(&self, token: &str) -> Result<Option<Xid>, ()> {
+    pub fn lookup_detail(&self, token: &str) -> Result<Option<(Xid, Option<Uuid>)>, ()> {
         let mut map = self.inner.lock().map_err(|_| ())?;
         map.retain(|_, slot| slot.expires_at > Instant::now());
-        Ok(map.get(token).map(|slot| slot.xid))
+        Ok(map.get(token).map(|slot| (slot.xid, slot.provenance)))
+    }
+
+    pub fn end(&self, token: &str) {
+        if let Ok(mut map) = self.inner.lock() {
+            map.remove(token);
+        }
+    }
+
+    pub fn end_provenance(&self, id: Uuid) {
+        if let Ok(mut map) = self.inner.lock() {
+            map.retain(|_, slot| slot.provenance != Some(id));
+        }
     }
 }
 

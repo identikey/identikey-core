@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{any, get, post};
@@ -58,6 +58,9 @@ pub struct NativeApproval {
     pub issuer: String,
     /// When set, `now()` returns this unix second instead of the clock.
     pub now_override: Arc<std::sync::atomic::AtomicU64>,
+    /// Test switch. When set, completion commits and then reports start-again
+    /// without minting. Production leaves it false.
+    pub fail_issue: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl NativeApproval {
@@ -81,7 +84,7 @@ impl NativeApproval {
             .route("/native-approval/requests", post(create_request))
             .route("/native-approval/claim", post(claim))
             .route("/native-approval/attach", post(attach).get(attach_page))
-            .route("/native-approval/status", get(status))
+            .route("/native-approval/status", post(status))
             .route("/native-approval/cancel", post(cancel))
             .route("/native-approval/complete", post(complete))
             .route("/native-approval", get(wait_page))
@@ -103,26 +106,143 @@ pub fn with_native_approval(app: Router, approval: Option<NativeApproval>) -> Ro
 }
 
 pub async fn command(args: &[String]) -> Result<(), BoxError> {
-    if args.first().map(String::as_str) != Some("prune") {
-        return Err("usage: identikey-server native-approval prune".into());
+    match args.first().map(String::as_str) {
+        Some("prune") => {
+            let url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
+            let store = KeysStore::connect(&url).await?;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+            let n = prune(store.pool(), now).await?;
+            println!("deleted {n}");
+            Ok(())
+        }
+        #[cfg(debug_assertions)]
+        Some("load-history") => load_history_dev(args).await,
+        _ => Err(
+            "usage: identikey-server native-approval prune"
+                .into(),
+        ),
     }
-    let url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
-    let store = KeysStore::connect(&url).await?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let day = 86_400u64;
-    let cutoff = now.saturating_sub(day);
-    let n = sqlx::query(
-        "DELETE FROM native_approval_requests r
-         WHERE r.state IN ('created', 'expired', 'cancelled', 'denied')
-           AND r.transcript IS NULL
-           AND r.created_at < to_timestamp($1)",
+}
+
+/// Retention pinned for section 9.
+///
+/// Account sessions and authorization codes live in process memory, so
+/// prune cannot see them. A provenance row is kept while a refresh
+/// session references it. An issued code is kept until 600s (code) plus
+/// 3600s (access token) after the provenance row was written, unless a
+/// refresh session still points at it. A first-party provenance row with
+/// neither is kept for 24h, the account-session lifetime. Anything else
+/// with no lineage is deleted 60s after it was written, so a prune cannot
+/// remove evidence while issuance after the completion commit is still
+/// in progress. A request transcript is deleted only after its provenance
+/// row is gone. Tickets in a terminal state older than a day are deleted
+/// once no request still points at them.
+pub async fn prune(pool: &sqlx::PgPool, now: u64) -> Result<u64, sqlx::Error> {
+    let issuance_grace = now.saturating_sub(60);
+    let session_grace = now.saturating_sub(86_400);
+    let token_window = now.saturating_sub(600 + 3600);
+    let day = now.saturating_sub(86_400);
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "DELETE FROM native_approval_issued i
+         USING native_approval_provenance p
+         WHERE i.provenance_id = p.id
+           AND p.created_at < to_timestamp($1)
+           AND NOT EXISTS (
+             SELECT 1 FROM oidc_refresh_sessions r WHERE r.provenance_id = p.id
+           )",
     )
-    .bind(cutoff as i64)
-    .execute(store.pool())
+    .bind(token_window as i64)
+    .execute(&mut *tx)
+    .await?;
+    let provenance = sqlx::query(
+        "DELETE FROM native_approval_provenance p
+         WHERE p.created_at < to_timestamp($1)
+           AND NOT EXISTS (
+             SELECT 1 FROM oidc_refresh_sessions r WHERE r.provenance_id = p.id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM native_approval_issued i WHERE i.provenance_id = p.id
+           )
+           AND (
+             p.purpose <> 'first-party-session'
+             OR p.created_at < to_timestamp($2)
+           )",
+    )
+    .bind(issuance_grace as i64)
+    .bind(session_grace as i64)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
-    println!("deleted {n}");
-    Ok(())
+    let requests = sqlx::query(
+        "DELETE FROM native_approval_requests r
+         WHERE (
+             r.transcript IS NULL
+             AND r.state IN ('created', 'expired', 'cancelled', 'denied')
+             AND r.created_at < to_timestamp($1)
+           )
+           OR (
+             r.transcript IS NOT NULL
+             AND r.state IN ('completed', 'failed', 'denied', 'expired', 'cancelled')
+             AND r.created_at < to_timestamp($2)
+             AND NOT EXISTS (
+               SELECT 1 FROM native_approval_provenance p WHERE p.req = r.req
+             )
+           )",
+    )
+    .bind(day as i64)
+    .bind(issuance_grace as i64)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    let tickets = sqlx::query(
+        "DELETE FROM native_approval_tickets t
+         WHERE t.state IN ('expired', 'cancelled', 'used')
+           AND t.created_at < to_timestamp($1)
+           AND NOT EXISTS (
+             SELECT 1 FROM native_approval_requests r WHERE r.tkt = t.tkt
+           )",
+    )
+    .bind(day as i64)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    sqlx::query("DELETE FROM native_approval_rate WHERE at < $1")
+        .bind(day as i64)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(provenance + requests + tickets)
+}
+
+/// The approving key is still on an active head. A missing provenance row
+/// is not authorized. A store error leaves the session: prune and refresh
+/// must not treat an outage as a revocation.
+pub async fn provenance_still_authorized(pool: &sqlx::PgPool, id: Uuid) -> bool {
+    let row: Result<Option<(Vec<u8>, String, Vec<u8>)>, sqlx::Error> = sqlx::query_as(
+        "SELECT xid, key_alg, key_bytes FROM native_approval_provenance WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await;
+    let row = match row {
+        Ok(row) => row,
+        Err(_) => return true,
+    };
+    let Some((xid, alg, key)) = row else {
+        return false;
+    };
+    let Ok(xid) = <[u8; 32]>::try_from(xid.as_slice()) else {
+        return false;
+    };
+    let now = unix_now();
+    let Ok(authority) = NativeAuthority::new(pool.clone())
+        .authority_snapshot(&xid, now, true)
+        .await
+    else {
+        return true;
+    };
+    authority.permits(&alg, &key, "auth", now)
 }
 
 fn b64(bytes: &[u8]) -> String {
@@ -279,15 +399,14 @@ async fn admit(pool: &sqlx::PgPool, source: &[u8], now: u64) -> Result<(), Respo
     Ok(())
 }
 
-fn source_of(headers: &HeaderMap, peer: Option<std::net::SocketAddr>) -> [u8; 32] {
-    let text = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.split(',').next().unwrap_or("").trim().to_string())
-        .filter(|v| !v.is_empty())
-        .or_else(|| peer.map(|p| p.ip().to_string()))
-        .unwrap_or_else(|| "unknown".into());
-    sha256(text.as_bytes())
+/// The socket peer. Hosted routes read `X-Forwarded-For` with no trusted
+/// proxy list. This cap does not: a caller must not choose its own source.
+/// `axum::serve` always sets `ConnectInfo`. A request that lacks it never
+/// reaches this handler, so there is no shared `"unknown"` bucket. A
+/// deployment behind a reverse proxy needs a trusted-proxy setting before
+/// this peer is the client.
+fn source_of(peer: std::net::SocketAddr) -> [u8; 32] {
+    sha256(peer.ip().to_string().as_bytes())
 }
 
 #[derive(Deserialize)]
@@ -298,7 +417,7 @@ struct MintBody {
 
 async fn mint(
     State(svc): State<NativeApproval>,
-    headers: HeaderMap,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     body: Result<Json<MintBody>, JsonRejection>,
 ) -> Response {
     let body = match take_json(body) {
@@ -312,7 +431,7 @@ async fn mint(
         return json_err(StatusCode::BAD_REQUEST, "malformed");
     };
     let now = svc.now();
-    if admit(svc.store.pool(), &source_of(&headers, None), now)
+    if admit(svc.store.pool(), &source_of(peer), now)
         .await
         .is_err()
     {
@@ -466,13 +585,16 @@ async fn approve(
         Err(resp) => return resp,
     };
     let Ok(tkt) = unb64(&body.tkt) else {
-        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
     };
+    if tkt.len() != 16 {
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
+    }
     let Ok(transcript_bytes) = unb64(&body.transcript) else {
-        return json_err(StatusCode::BAD_REQUEST, "bad-transcript");
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
     };
     let Ok(sig_bytes) = unb64(&body.sig) else {
-        return json_err(StatusCode::BAD_REQUEST, "bad-transcript");
+        return json_err(StatusCode::BAD_REQUEST, "malformed");
     };
     let mut tx = match svc.store.pool().begin().await {
         Ok(tx) => tx,
@@ -502,6 +624,13 @@ async fn approve(
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     }
     let now = svc.now();
+    // A stored approval, completion, denial, or failure is answered before
+    // the ticket's own cancelled or expired state. A completed request
+    // keeps its 200 after `exp`. An app deny stays `denied` after the
+    // ticket is `cancelled`.
+    if let Some(answer) = stored_approval_answer(&mut tx, &tkt, &transcript_bytes).await {
+        return answer;
+    }
     if state == "cancelled" {
         return json_err(StatusCode::CONFLICT, "cancelled");
     }
@@ -512,9 +641,6 @@ async fn approve(
             .await;
         let _ = tx.commit().await;
         return json_err(StatusCode::CONFLICT, "expired");
-    }
-    if let Some(answer) = stored_approval_answer(&mut tx, &tkt, &transcript_bytes).await {
-        return answer;
     }
     if state != "attached" {
         return json_err(StatusCode::CONFLICT, "not-attached");
@@ -580,14 +706,6 @@ async fn approve(
     .execute(&mut *tx)
     .await
     .is_err()
-    {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
-    if sqlx::query("UPDATE native_approval_tickets SET state = 'used' WHERE tkt = $1")
-        .bind(&tkt)
-        .execute(&mut *tx)
-        .await
-        .is_err()
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
@@ -798,6 +916,7 @@ struct CreateBody {
 async fn create_request(
     State(svc): State<NativeApproval>,
     headers: HeaderMap,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     body: Result<Json<CreateBody>, JsonRejection>,
 ) -> Response {
     let body = match take_json(body) {
@@ -815,7 +934,7 @@ async fn create_request(
         return json_err(StatusCode::BAD_REQUEST, "purpose");
     }
     let now = svc.now();
-    let source = source_of(&headers, None);
+    let source = source_of(peer);
     if admit(svc.store.pool(), &source, now).await.is_err() {
         return json_err(StatusCode::TOO_MANY_REQUESTS, "rate-limited");
     }
@@ -1185,11 +1304,19 @@ struct ReqQuery {
     req: String,
 }
 
-async fn status(State(svc): State<NativeApproval>, Query(q): Query<ReqQuery>, headers: HeaderMap) -> Response {
+async fn status(
+    State(svc): State<NativeApproval>,
+    headers: HeaderMap,
+    body: Result<Json<ReqQuery>, JsonRejection>,
+) -> Response {
+    let body = match take_json(body) {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
     let Some(browser) = cookie_secret(&headers) else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
-    let Ok(req) = unb64(&q.req) else {
+    let Ok(req) = unb64(&body.req) else {
         return json_err(StatusCode::BAD_REQUEST, "malformed");
     };
     let row: Option<(String, Vec<u8>)> = sqlx::query_as(
@@ -1223,6 +1350,19 @@ async fn cancel(
     let Ok(req) = unb64(&body.req) else {
         return json_err(StatusCode::BAD_REQUEST, "malformed");
     };
+    let row: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT bind FROM native_approval_requests WHERE req = $1",
+    )
+    .bind(&req)
+    .fetch_optional(svc.store.pool())
+    .await
+    .unwrap_or(None);
+    let Some(bind) = row else {
+        return json_err(StatusCode::CONFLICT, "mismatch");
+    };
+    if bind.as_slice() != sha256(&browser).as_slice() {
+        return json_err(StatusCode::CONFLICT, "mismatch");
+    }
     let _ = sqlx::query(
         "UPDATE native_approval_requests SET state = 'cancelled'
          WHERE req = $1 AND bind = $2 AND state NOT IN ('completed', 'failed')",
@@ -1375,12 +1515,27 @@ async fn complete(
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
+    if sqlx::query(
+        "UPDATE native_approval_tickets SET state = 'used'
+         WHERE tkt = (SELECT tkt FROM native_approval_requests WHERE req = $1)
+           AND state = 'attached'",
+    )
+    .bind(&req)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     if tx.commit().await.is_err() {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     let xid = Xid::from_bytes(xid_bytes);
+    if svc.fail_issue.load(std::sync::atomic::Ordering::Relaxed) {
+        return json_err(StatusCode::CONFLICT, "start-again");
+    }
     if purpose == PURPOSE_FIRST_PARTY {
-        let Ok(token) = svc.accounts.issue(xid) else {
+        let Ok(token) = svc.accounts.issue_with(xid, Some(id)) else {
             return json_err(StatusCode::CONFLICT, "start-again");
         };
         let mut headers = HeaderMap::new();
@@ -1395,7 +1550,7 @@ async fn complete(
         nonce,
         scope: scope.unwrap_or_else(|| "openid".into()),
     };
-    match svc.provider.issue_code(&pending, xid) {
+    match svc.provider.issue_code_with_provenance(&pending, xid, Some(id)) {
         Ok(code) => {
             let hash = sha256(code.as_bytes());
             let _ = sqlx::query(
@@ -1448,6 +1603,42 @@ fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Debug-only history load. Not an HTTP route. Absent from a release build,
+/// so the installed identikey-local binary cannot run it. A debug
+/// `cargo run -p identikey-server -- native-approval load-history <file>`
+/// ingests the file through `NativeAuthority::ingest_candidate`.
+#[cfg(debug_assertions)]
+async fn load_history_dev(args: &[String]) -> Result<(), BoxError> {
+    let path = args
+        .get(1)
+        .ok_or("usage: identikey-server native-approval load-history <file>")?;
+    let url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
+    let bytes = std::fs::read(path)?;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let records = doc
+        .get("records")
+        .and_then(|v| v.as_array())
+        .ok_or("history file needs a records array")?;
+    let store = KeysStore::connect(&url).await?;
+    let authority = NativeAuthority::new(store.pool().clone());
+    for record in records {
+        let unsigned = unb64(record["unsigned"].as_str().unwrap_or(""))
+            .map_err(|_| "unsigned is not base64url")?;
+        let mut sigs = Vec::new();
+        for sig in record["sigs"].as_array().ok_or("sigs must be an array")? {
+            sigs.push(identikey_auth::native_state::RawSig {
+                alg: sig["alg"].as_str().unwrap_or("").to_string(),
+                sig: unb64(sig["sig"].as_str().unwrap_or("")).map_err(|_| "sig is not base64url")?,
+            });
+        }
+        let ingested = authority
+            .ingest_candidate(&unsigned, &sigs, true, None)
+            .await?;
+        println!("{:?}", ingested.outcome);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
