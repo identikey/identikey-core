@@ -200,6 +200,16 @@ impl NativeAuthority {
         Self { pool }
     }
 
+    /// A hosted enrollment the approval tests can insert without naming
+    /// the table from another crate.
+    pub async fn enroll_hosted(&self, xid: &[u8; 32]) -> Result<(), StoreError> {
+        sqlx::query("INSERT INTO authority_enrollments (xid, mode) VALUES ($1, 'hosted')")
+            .bind(xid.as_slice())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn authority_mode(&self, xid: &[u8; 32]) -> Result<Option<Mode>, StoreError> {
         let mode: Option<String> =
             sqlx::query_scalar("SELECT mode FROM authority_enrollments WHERE xid = $1")
@@ -767,17 +777,30 @@ async fn idempotency_hit(
     Ok(Some(Outcome::parse(&outcome)))
 }
 
-/// Counts the statements and the decode inside `load_authority`. Tests
-/// pin that unknown, hosted, and native XIDs take the same path.
+// Per-test trace of the four `load_authority` steps. A process-wide
+// counter races when tests run in parallel, so this stays on the thread
+// that started the load.
 #[cfg(test)]
-pub static LOAD_AUTHORITY_STEPS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+thread_local! {
+    static LOAD_TRACE: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
 
-fn load_step() {
-    #[cfg(test)]
-    {
-        LOAD_AUTHORITY_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
+#[cfg(test)]
+fn load_step(name: &'static str) {
+    LOAD_TRACE.with(|trace| trace.borrow_mut().push(name));
+}
+
+#[cfg(not(test))]
+fn load_step(_name: &'static str) {}
+
+/// A well-formed operational document used when no record row exists, so
+/// the missing-record path does the same decode work as a present one.
+fn absent_operational_bytes() -> Vec<u8> {
+    use dcbor::prelude::*;
+    let mut map = Map::new();
+    map.insert("operational", Vec::<CBOR>::new());
+    CBOR::from(map).to_cbor_data()
 }
 
 async fn load_authority(
@@ -788,13 +811,13 @@ async fn load_authority(
 ) -> Result<Authority, StoreError> {
     // Every caller runs the enrollment read, the head read, the record
     // read, and one decode. The result is chosen after that work.
-    load_step();
+    load_step("enrollment");
     let mode: Option<String> =
         sqlx::query_scalar("SELECT mode FROM authority_enrollments WHERE xid = $1")
             .bind(xid.as_slice())
             .fetch_optional(&mut *conn)
             .await?;
-    load_step();
+    load_step("head");
     let sql = if lock {
         "SELECT status, head_seq, head_digest, authority_if_sound, authority_if_unsound, pin_seq
          FROM native_authority_heads WHERE xid = $1 FOR UPDATE"
@@ -807,11 +830,14 @@ async fn load_authority(
         .fetch_optional(&mut *conn)
         .await
         .map_err(map_busy)?;
+    // `head_digest` is null while the head is still at sequence 0.
     let digest: Vec<u8> = match &row {
-        Some(row) => row.try_get("head_digest")?,
+        Some(row) => row
+            .try_get::<Option<Vec<u8>>, _>("head_digest")?
+            .unwrap_or_else(|| vec![0u8; 32]),
         None => vec![0u8; 32],
     };
-    load_step();
+    load_step("record");
     let unsigned: Option<Vec<u8>> = sqlx::query_scalar(
         "SELECT unsigned FROM native_authority_records WHERE xid = $1 AND digest = $2",
     )
@@ -819,11 +845,11 @@ async fn load_authority(
     .bind(&digest)
     .fetch_optional(&mut *conn)
     .await?;
-    load_step();
+    load_step("decode");
     let decoded = match &unsigned {
         Some(bytes) => decode_operational(bytes)?,
         None => {
-            let _ = decode_operational(&[]);
+            let _ = decode_operational(&absent_operational_bytes())?;
             Vec::new()
         }
     };
@@ -1308,24 +1334,33 @@ mod tests {
             .await
             .unwrap();
         let hosted = [4u8; 32];
-        sqlx::query("INSERT INTO authority_enrollments (xid, mode) VALUES ($1, 'hosted')")
-            .bind(hosted.as_slice())
-            .execute(&pool)
-            .await
-            .unwrap();
-        async fn steps(store: &NativeAuthority, xid: &[u8; 32]) -> u64 {
-            super::LOAD_AUTHORITY_STEPS.store(0, std::sync::atomic::Ordering::Relaxed);
+        store.enroll_hosted(&hosted).await.unwrap();
+        let pending = [6u8; 32];
+        store.install_pin(&pending, 1, &[7u8; 32]).await.unwrap();
+        fn take_trace() -> Vec<&'static str> {
+            super::LOAD_TRACE.with(|trace| std::mem::take(&mut *trace.borrow_mut()))
+        }
+        async fn steps(store: &NativeAuthority, xid: &[u8; 32]) -> Vec<&'static str> {
+            take_trace();
             let _ = store.authority_snapshot(xid, 10, true).await;
-            super::LOAD_AUTHORITY_STEPS.load(std::sync::atomic::Ordering::Relaxed)
+            take_trace()
         }
         let unknown = steps(&store, &[8u8; 32]).await;
         let hosted_steps = steps(&store, &hosted).await;
         let matching = steps(&store, &xid).await;
-        let different_head = steps(&store, &xid).await;
-        assert_eq!(unknown, 4, "enrollment, head, record, decode");
+        let pending_steps = steps(&store, &pending).await;
+        assert_eq!(
+            unknown,
+            ["enrollment", "head", "record", "decode"],
+            "enrollment, head, record, decode"
+        );
         assert_eq!(hosted_steps, unknown);
         assert_eq!(matching, unknown);
-        assert_eq!(different_head, unknown);
+        assert_eq!(pending_steps, unknown);
+        assert!(matches!(
+            store.authority_snapshot(&pending, 10, true).await.unwrap(),
+            Authority::None { reason, .. } if reason == "pin-pending"
+        ));
         assert!(matches!(
             store.authority_snapshot(&[8u8; 32], 10, true).await.unwrap(),
             Authority::Unknown
