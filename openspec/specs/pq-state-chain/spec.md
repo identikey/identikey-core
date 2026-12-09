@@ -3,6 +3,14 @@
 Living truth for post-quantum control state. Folded from
 `add-pq-state-chain` (2026-10-27).
 
+**Integration note (2026-12-02, not a v1 contract change):** the chosen native
+identity direction reuses this work but targets Ed25519 default signing and
+optional ML-DSA-87, matching `identikey-wallet`/recrypt. V1 below still requires
+ML-DSA-65 control. Its compact upstream verifier detects siblings of its current
+head, not arbitrary historical forks after advancement. A versioned extension,
+durable history/checkpoint storage, and explicit freshness rules remain work.
+See [native self-custody](../../../docs/native-self-custody.md).
+
 ### Requirement: State record commits the XID and its control key
 
 The system SHALL represent post-quantum authority for a XID as a versioned record whose unsigned canonical dCBOR commits a version, the XID, a sequence number, the digest of the previous record when one exists, the post-quantum control keys and their threshold, and the operational authentication keys with privileges and validity. Version 1 SHALL be exactly one ML-DSA-65 control key with threshold 1. Any other version, threshold, or control profile SHALL be rejected. The record digest SHALL be SHA-256 of that unsigned encoding. A detached signature SHALL cover a domain-separated context naming this protocol and the version, then the unsigned record. The XID SHALL remain SHA-256 of the inception public key's CBOR. A reference that depends on current authority SHALL cite the digest rather than embed the keys.

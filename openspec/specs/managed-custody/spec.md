@@ -992,6 +992,14 @@ SHALL be labeled as not usable for the responder.
 
 ### Requirement: Papyrus is the native enrollment journey
 
+**Direction note (2026-12-02):** this records the October Papyrus decision.
+The new first native-login journey is now selected in the sibling
+`identikey-desktop` app, using a new locally controlled identity. Neither
+that selection nor this note delivers account binding, login, or Elect
+provisioning. See [native self-custody](../../../docs/native-self-custody.md)
+for the distinction and the hosted-signup Elect discrepancy. The historical
+requirement below has not been folded into an implemented desktop contract.
+
 This node selects the journey and records Papyrus's current local
 behavior. It does not deliver OP account binding or native account
 login. Folding this decision SHALL NOT be read as those behaviors

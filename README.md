@@ -93,6 +93,7 @@ scripts/group-journey.sh  throwaway registrar, witness, and approval run
 
 - [Architecture](docs/ARCHITECTURE.md) — ADR-014 is the group witness, ADR-015 is managed group approval
 - [Custody ladder](docs/custody-ladder.md)
+- [Native self-custody and identity history](docs/native-self-custody.md) — chosen direction, current gaps, freshness and recovery
 - [OIDC certification](docs/oidc/README.md)
 - Group services stay off unless `IDENTIKEY_GROUP_REGISTRAR`, `IDENTIKEY_GROUP_WITNESS`, or `IDENTIKEY_GROUP_APPROVAL` is exactly `1`. None of those are set on the production guest, and no production witness key exists. The registrar and the witness are `crates/identikey-groups` (`/group-registrar`, `/group-witness`). Managed approval is `/group-approval`. `scripts/group-journey.sh` runs them with `ikey group` on two throwaway servers. Operator notes are in `CLAUDE.md`.
 - `CLAUDE.md`: deploy, clients, encoding conventions, and operator notes

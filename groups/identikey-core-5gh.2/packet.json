@@ -1,0 +1,47 @@
+{
+  "id": "pkt-act-add-passkey-legibility",
+  "node_id": "identikey-core-5gh.2",
+  "change_id": "add-passkey-legibility",
+  "role": "worker",
+  "goal": "Finish the accepted add-passkey-legibility contract. The accepted delta is openspec/changes/add-passkey-legibility/specs/passkeys/spec.md at commit f6fc703, reviewed in reviews/2026-10-27-advise-2.md by astra-arch-review. Do not redesign it. Two tasks are still open.\n\n1. A missing or legacy backup value renders as unknown, not as \"Not backed up\". The registration BS bit stays the snapshot and is not rewritten on assertion. Today crates/identikey-keys/src/store.rs around lines 604-606 maps NULL backed_up to false, and crates/identikey-server/src/pages.rs render_passkey around lines 187-191 prints false as \"Not backed up\". PasskeyPresentation.backed_up and AccountPasskey.backed_up are bool. Carry Option<bool> from the presentation load through the account page mapping in crates/identikey-server/src/main.rs around line 551. None means the row was never given a BS bit. Some(true) is \"Backed up\". Some(false) is \"Not backed up\". None is the text \"Backup unknown\". Do not treat a stored false as unknown. Do not refresh backed_up inside update_passkey_sign_counter. Registration may keep writing a bool, because a new ceremony has a BS bit. insert_passkey_with_metadata stays a bool write.\n\n2. An assertion test runs two valid credentials with different stored presentation AAGUIDs, and the ceremony result does not depend on the AAGUID. The store insert test is not that test. Name the new test so it contains two_aaguid. Use the real assertion path (begin and finish), not a lookup. If the software authenticator does not vary AAGUID, set the two stored aaguid values after registration and then assert both. Ceremony success must not branch on those values.\n\nUpdate the pages tests that construct AccountPasskey. Add a pages test whose name contains passkey_legibility and unknown_backup. Check the two open implementation boxes in openspec/changes/add-passkey-legibility/tasks.md when the tests pass. Leave the Fresh advise box checked. Do not add a nickname form. Do not use AAGUID to accept or reject a ceremony. Do not edit the proposal, design, or delta. Stop when the focused test command is green. The conductor persists.",
+  "assignee": {
+    "id": "agt-sol-implement",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "effort": "medium",
+    "family": "sol",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-sol-implement"
+    }
+  },
+  "requester": {
+    "id": "agt-conductor",
+    "kind": "group",
+    "harness": "grok",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-conductor"
+    }
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "crates/identikey-keys/src/store.rs",
+      "crates/identikey-server/src/pages.rs",
+      "crates/identikey-server/src/main.rs",
+      "openspec/changes/add-passkey-legibility/tasks.md"
+    ],
+    "do_not": ["fold", "push", "flip banner"]
+  },
+  "acceptance": {
+    "kind": "command",
+    "command": "cargo test -p identikey-server -- passkey_legibility two_aaguid --test-threads=1"
+  },
+  "load_class": "structure-clear",
+  "rigor": "architecture",
+  "density": "explicit",
+  "surface": "packet-only",
+  "capability": "passkeys"
+}

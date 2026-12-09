@@ -41,6 +41,13 @@ rung is what makes self-custody survivable for people who are not cryptographers
 C2 means we cannot sign without an authenticated instruction that we log and you can audit.
 Everything about consent, revocability, and the "miniature authority" framing lives on that line.
 
+ADR-010 further requires that the user actually holds Elect/Transfer authority
+at C2. A split public document alone does not meet that condition. **Known
+implementation mismatch (2026-12-02):** hosted signup stores `c2` but discards
+the Elect private key. The label is not evidence that the user can exit; see
+[native self-custody](native-self-custody.md). No account migration is implied
+by this documentation correction.
+
 ### Access — *how do you authenticate in order to reach the key?*
 
 | Level | Mechanism | Available at custody rungs |
@@ -74,21 +81,24 @@ C3/C4 is a **browser** context, where the WebAuthn `prf` extension can derive a 
 decrypt a locally-stored key. Even there the passkey is a key-wrapping mechanism, not a proof of
 identity to anyone.
 
-**A4 is enclave-backed, not statically enclave-held.** Label custody **per key half**,
-in three states (`identikey-core-zan.7`; Apple CryptoKit, verified):
+**A4 does not by itself establish a hardware custody claim.** Report the actual
+backend per key: hardware-held (signing happens in the hardware),
+hardware-wrapped (private material is temporarily unwrapped in app memory), or
+software/OS-keychain storage. A keychain seed is not evidence of enclave wrapping.
+Hybrid keys may have different protection for each half.
 
-- **enclave-held** — private material never leaves the Secure Enclave. Classical:
-  NIST P-256 only (not an `identikey-auth` algorithm). PQ: `SecureEnclave.MLDSA87`
-  from OS 26.0. `identikey-auth` does not hold ML-DSA in the enclave yet (`ikp-zyq`).
-- **enclave-wrapped** — the enclave holds a wrapping key; the seed is unwrapped into
-  app memory on every signature. This is the Ed25519 half we actually use.
-- **mixed** — one half held, one half wrapped. A hybrid Ed25519 + ML-DSA key is mixed
-  only when the OS is 26.0+ *and* `ikp-zyq` has landed; otherwise both halves are
-  wrapped (or the PQ half is software).
+**Corrected 2026-12-02:** `identikey-auth` supports both Ed25519 and P-256;
+the earlier statement that P-256 was not an auth algorithm was wrong. The
+sibling `identikey-desktop` app currently selects a P-256 hardware signer where
+available and otherwise an Ed25519 keychain seed. The chosen direction is to
+align with `identikey-wallet`: Ed25519 default, optional ML-DSA-87 signing.
+That direction has not yet changed the desktop's backend selection. Do not
+infer hardware custody from an algorithm name, a Cargo feature, or OS support
+alone, and do not silently switch an enrolled key when a backend fails.
 
-Do not assert that A4 is enclave-held. When a client exists, the source of truth is a
-runtime probe (`SecureEnclave.isAvailable` plus an OS-version floor). That probe lives
-in the native client, not in `identikey-server` — this repo has no Apple client.
+See [native self-custody and identity history](native-self-custody.md) for the
+new-identity login direction, state-chain compatibility gaps, and the separate
+roles of backup, witnesses, timestamps, and guardian recovery.
 
 ---
 
@@ -126,10 +136,13 @@ be short-lived and holder-bound, limiting replay if a capability leaves the init
 
 These are non-negotiable and every design decision is checked against them.
 
-### I1. `sub` is a XID — stable across both custody *and* key changes
+### I1. Identity is a XID — stable across both custody *and* key changes
 
-The subject of every token, capability, and record is a **XID**: the SHA-256 of the CBOR
-encoding of the user's inception public signing key (see `ARCHITECTURE.md` ADR-001).
+The canonical personal identity is a **XID**: the SHA-256 of the CBOR encoding
+of the user's inception public signing key (see `ARCHITECTURE.md` ADR-001).
+OIDC projects it as a pairwise `sub` by default; only public-subject clients
+receive the XID text itself (ADR-009). Wallet and device fingerprints are
+separate identifiers, not substitutes for this stable identity.
 
 It survives two different kinds of change:
 

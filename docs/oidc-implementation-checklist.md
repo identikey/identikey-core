@@ -52,6 +52,26 @@ Quoted from RFC 9700 unless noted.
 | Hybrid (`code id_token`, `code token`) | Not this slice |
 | URN grant | Implemented: identikey-auth `Response` only, never a WebAuthn assertion (ADR-005). Opt-in per client, same allow-list as the device grant. Before a wallet client ships, the Response audience must also be the redeeming `client_id`. Today the audience is the issuer. The nonce stops replay. It does not stop cross-client redemption |
 
+## Native browser login preparation (2026-12-02)
+
+The URN grant is not yet a browser-login ceremony. Bind approval to the
+initiating browser request and its purpose; an OIDC authorization also binds
+the client and authorization context. The provider needs durable, current
+key-to-XID authority resolution: the inspected server only calls
+`register_subject` in tests, while the provider uses an in-memory map.
+Revocation must be checked at completion, with defined ordering against
+request consumption and session creation. These are implementation gaps, not
+features delivered by this checklist. See [native self-custody](native-self-custody.md).
+
+The recommended native browser ceremony completes the first-party account
+session or pending `/authorize` request; OIDC relying parties still receive a
+code and redeem it with PKCE. The app need not redeem the URN grant. Hashing a
+purpose-specific transcript into a Challenge nonce is a candidate binding profile,
+not a deployed feature. Relayed approvals need their own defense: a valid request
+and matching short code can both be relayed by an attacker. Keep the approving
+key/state provenance in server session records; do not add correlatable key or
+state-digest claims to pairwise tokens by default.
+
 ## Pairwise KDF (ADR-009 left this open)
 
 **HKDF-SHA-256** (RFC 5869).

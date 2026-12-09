@@ -56,7 +56,8 @@ The SvelteKit app lives under `web/`, builds with `adapter-static`, and is serve
 still carries frozen TypeScript-era surfaces from tag `pre-rust-pivot`; replacing those
 surfaces is separate product work.
 
-Companion documents: [`custody-ladder.md`](./custody-ladder.md) (the normative rungs),
+Companion documents: [`native-self-custody.md`](./native-self-custody.md) (chosen native direction and current gaps),
+[`custody-ladder.md`](./custody-ladder.md) (the normative rungs),
 [`licensing-and-commons.md`](./licensing-and-commons.md),
 [`passkey-requirements.md`](./passkey-requirements.md), [`LEARNINGS.md`](./LEARNINGS.md).
 
@@ -139,16 +140,16 @@ separate Shamir implementation.
   Neither is a reason to revisit the decision; `bc-xid` remains the right choice. Both are
   reasons to treat "adopt a crate" as including its transitive tail, which this ADR did not.
 
-**Amended 2026-08-19 (`identikey-core-zan.7`).** Of the two halves on the hybrid PQ
-path (`identikey-auth`: Ed25519 + ML-DSA), **only the PQ half can be hardware-resident.**
-Apple's Secure Enclave holds NIST P-256 for classical (we do not use it) and, from
-OS 26.0, `SecureEnclave.MLDSA87`. Ed25519 is enclave-wrapped — the seed is unwrapped
-into app memory on every signature. `identikey-auth` does not yet hold ML-DSA in the
-enclave (`ikp-zyq`). A4 is therefore not statically enclave-held; mixed custody
-depends on OS version and whether that work has landed. See `custody-ladder.md` A4.
-The source of truth is a runtime probe (`SecureEnclave.isAvailable` plus an
-OS-version floor) in the native client — this repo has no Apple client, and
-`identikey-server` is not that probe.
+**Hardware clarification, corrected 2026-12-02.** The 2026-08-19 amendment
+incorrectly said that P-256 was not used by `identikey-auth` and generalized
+Ed25519 enclave wrapping to every native backend. The auth crate supports
+P-256 and Ed25519. The sibling desktop currently prefers a hardware P-256
+signer and falls back to an Ed25519 OS-keychain seed; that fallback is not
+proof of enclave wrapping. Report actual custody per key/backend, including
+software storage, rather than infer it from the algorithm or platform.
+The native direction is Ed25519 default with optional ML-DSA-87, matching the
+wallet/recrypt foundation. See [native self-custody](native-self-custody.md)
+for the source inventory and the ML-DSA-65 state-chain compatibility boundary.
 
 ## ADR-002: Protocol crates live in a separate repository ✅ Decided — realized 2026-08-01
 
@@ -392,6 +393,13 @@ store traits) needs converting.
 
 ## ADR-007: XID document resolution — controller-designated resolvers, threshold reads ✅ Decided 2026-08-01
 
+**Native-history integration note (2026-12-02).** The proposed native profile
+uses the extended state chain as its one authority history. This ADR's provenance
+ordering must be reconciled with that choice; a native XID projection cannot
+supply a second independent head. The existing C3/C4 resolver-diversity rule
+below remains a release obligation. Local export or backup does not waive it.
+See [native self-custody](native-self-custody.md) for the consultation outcome.
+
 **Context.** ADR-001 makes `sub` a XID. A stable identifier is only useful if a relying party
 can obtain *current* key state, so this is the remaining cost of ADR-001 (`identikey-core-zan.6`).
 
@@ -607,6 +615,20 @@ committing the attacker's own successor, cementing rather than evicting them —
 the population that will want it, because climbing to C3 generates a fresh user-held key we
 never possessed. The commitment starts on a key with no exposure history.
 
+**Native-login reconciliation note (2026-12-02).** The new C4 journey exposes
+a distinction between optional enablement and the implementation gate below.
+Supporting pre-rotation is not the same as enabling it on a single device.
+The native proposal has not yet met gate 1, and reserving an extension point
+alone does not meet it. Implement the support or explicitly amend the shipping
+gate before release; this note does neither. Gate 2 remains the safety boundary
+when enabling it. See [native self-custody](native-self-custody.md).
+
+**Steer decision, 2026-12-03.** The user retained the pre-rotation support
+requirement for the first native C4 release. Gate 1 is not deferred or reduced
+to reserving a field. Gate 2 still controls enablement: a separately custodied
+successor and recovery path are prerequisites. Native-login release evidence
+tracks the existing `identikey-core-zan.5` implementation obligation.
+
 The gate, in place of "a hardening pass":
 
 1. **Pre-rotation must exist before the first C3/C4 identity does** — not before v1 ships.
@@ -777,6 +799,15 @@ are the HKDF digest, not the XID). Actions 1–4 of this ADR landed with `add-pa
 ---
 
 ## ADR-010: C2 is the privilege split, and it is C1 until the user holds Elect ✅ Decided 2026-08-16
+
+**Implementation discrepancy recorded 2026-12-02.** Hosted `signup` in
+`identikey-server/src/main.rs` constructs `c2_native`, drops the user's Elect
+private, and stores `CustodyRung::C2`. This does not satisfy the user-held
+Elect condition below. The private is discarded, not retained for a later
+account login to export. Reconciliation requires a separate migration decision;
+a browser cookie, mailbox proof, or new device proof cannot recreate it. The
+first native login instead starts a new locally controlled identity. See
+[native self-custody](native-self-custody.md).
 
 **Context.** ADR-008 Decision 3 assigned `Elect` + `Transfer` to a user-held key and `Sign` +
 `Auth` to IdentiKey. That is the mechanism that makes managed custody non-rent. Three mechanics

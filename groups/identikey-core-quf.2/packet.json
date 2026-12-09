@@ -1,0 +1,76 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-quf-2-contract",
+  "node_id": "identikey-core-quf.2",
+  "change_id": "add-native-browser-approval-profile",
+  "capability": "native-browser-approval",
+  "role": "worker",
+  "requester": {
+    "id": "agt-quf-orchestrator",
+    "kind": "group",
+    "harness": "codex",
+    "interface": "gpt-6-astra",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-quf-orchestrator"
+    }
+  },
+  "assignee": {
+    "id": "agt-quf-builder-2",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-quf-builder-2"
+    }
+  },
+  "goal": "- Goal: Define exactly what the person approves and which browser receives that approval.\n- Landing: add-native-browser-approval-profile\n- Capability: native-browser-approval (new unless mapped to an existing capability during change preparation)\n- Rigor: architecture\n- Depends on: none\n- Repository: identikey-protocol application profile; core and desktop interface contracts\n- Assumptions: First-party account login and OIDC authorization are separate purposes. Reuse Challenge wire only through a documented transcript profile with fresh server randomness, issuer/request/client/context and state binding. Native app does not redeem browser tokens. Define account selection, trusted issuer retrieval, same-computer and remote-browser approval, with an explicit intended-browser binding and relay threat model for each, handoff/return transport, replay/cancel/expiry, completion atomicity and session provenance. A short code and a browser secret alone are not an active-relay defense. Authority interface uses verified identity/state/key; concrete bytes follow authority contract at implementation preparation.\n- Group: human-gate\n- Members / roles: human Duke; conductor current thread; worker fable-design; fresh independent architecture reader; complementary wallet/store lanes form a weave after verifier lands\n- Density: standard (registry baseline raised for protocol/auth/schema blast)\n- Surface: packet-only\n- Assignee: fable-design; Fable claude-fable-5-2 medium for initial architecture, Sol gpt-6.1-sol medium for implementation per current ladder\n- Consult: existing Fable consult incorporated in docs/native-self-custody.md; another consult only if new evidence changes the plan\n- Architecture: review-pair; initial protocol/schema/durability draft Fable medium; gating reader selected by vary-reader at preparation, skipping final author's vendor (Astra for Fable-authored contract, Fable for OpenAI-authored contract). Consultation is not acceptance.\n- Activation: needs human; planning only, no implementation grant\n- Acceptance: Reviewed profile enumerates accepted and rejected same-computer and remote-browser journeys, including an attacker-originated genuine request relayed to the victim; no claim of relay resistance without a concrete mechanism and negative-test oracle. Tokens retain pairwise privacy.\n- Status of contract: decision-ready, not drafted or activated\n\nRead bounded orchestration grant and facts on identikey-core-quf. This packet covers contract preparation and reviewed architecture artifacts only. Runtime implementation belongs to downstream nodes. Initial architecture draft is Fable 5.2 medium; independent gated review is required. Return unresolved forks to parent. Follow original builder brief for sequential design/review delegation.",
+  "anchors": [
+    {
+      "symbol": "docs/native-self-custody.md",
+      "invariant": "One owner-controlled authority history; remote browser approval included; pre-rotation support required; no unreviewed cryptographic guarantees."
+    },
+    {
+      "symbol": "identikey-core-quf root notes",
+      "invariant": "Bounded campaign grant; respect sibling lanes and unrelated edits."
+    }
+  ],
+  "acceptance": {
+    "kind": "journey",
+    "journey": "Reviewed profile enumerates accepted and rejected same-computer and remote-browser journeys, including an attacker-originated genuine request relayed to the victim; no claim of relay resistance without a concrete mechanism and negative-test oracle. Tokens retain pairwise privacy."
+  },
+  "out_of_scope": [
+    {
+      "item": "runtime implementation and shared ADR/living-spec edits",
+      "tracked_as": "Downstream quf nodes and orchestrator fold/docs pass"
+    },
+    {
+      "item": "push, production deployment, hosted identity migration",
+      "tracked_as": "Not authorized by this campaign"
+    }
+  ],
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "openspec/changes/add-native-browser-approval-profile",
+      "groups/identikey-core-quf.2"
+    ],
+    "do_not": [
+      "fold",
+      "push",
+      "deploy",
+      "edit shared docs or living specs",
+      "touch another lane or lease"
+    ]
+  },
+  "load_class": "intention-critical",
+  "rigor": "architecture",
+  "density": "standard",
+  "surface": "packet-only",
+  "inherited": [
+    "Remote browsers included by user 2026-12-03.",
+    "Pre-rotation support gate retained by user 2026-12-03.",
+    "Current HEAD; exact-path commits only; preserve pre-existing uncommitted documentation."
+  ]
+}

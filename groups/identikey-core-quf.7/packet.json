@@ -1,0 +1,89 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-quf-7-history-resolution",
+  "node_id": "identikey-core-quf.7",
+  "change_id": "add-native-history-resolution",
+  "capability": "native-history-resolution",
+  "role": "worker",
+  "requester": {
+    "id": "agt-quf-orchestrator",
+    "kind": "group",
+    "harness": "codex",
+    "interface": "gpt-6-astra",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-quf-orchestrator"
+    }
+  },
+  "assignee": {
+    "id": "agt-quf-builder-7",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok-4.7-build-fast",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-quf-builder-7"
+    }
+  },
+  "goal": "- Goal: Make complete identity history independently retrievable and enforce the selected freshness/restore policy.\n- Landing: add-native-history-resolution\n- Capability: native-history-resolution (new unless mapped to an existing capability during change preparation)\n- Rigor: architecture\n- Depends on: identikey-core-quf.5, identikey-core-quf.6\n- Repository: core resolution/export and desktop restore integration\n- Assumptions: Provisional: publish or replicate exact verification bundles through the chosen resolver profile and retain verifier checkpoints. Meet release_policy on independent resolver hosts; local backup alone does not meet it. Check extension from known tip, stale and forked replies, unavailable sources, first contact, verifier-state loss and restored-wallet write refusal. Secrets use wallet backup; history distribution does not grant recovery authority. No timestamp or witness authority is fabricated.\n- Group: human-gate\n- Members / roles: human Duke; conductor current thread; worker grok-fast-implement; fresh independent architecture reader; complementary wallet/store lanes form a weave after verifier lands\n- Density: standard (registry baseline raised for protocol/auth/schema blast)\n- Surface: packet-only\n- Assignee: grok-fast-implement (grok-4.7-build-fast, reasoningEffort medium), user routing preference 2026-12-03; Fable claude-fable-5-2 medium for initial architecture\n- Consult: existing Fable consult incorporated in docs/native-self-custody.md; another consult only if new evidence changes the plan\n- Architecture: review-pair; initial protocol/schema/durability draft Fable medium; gating reader selected by vary-reader at preparation, skipping final author's vendor (Astra for Fable-authored contract, Fable for OpenAI-authored contract). Consultation is not acceptance.\n- Activation: needs human; planning only, no implementation grant\n- Acceptance: The chosen independent resolution paths serve verifiable history; an old backup cannot authorize a write from a stale tip; loss of one permitted source follows the declared freshness policy and cannot silently rewind accepted authority. Export contains the records/signatures needed for independent checks.\n- Status of contract: provisional; detailed contract prepared only after upstream artifacts land\n\nConsume accepted desktop f03c11b and native store 7a7bc6c/current. Build live multi-host publication/freshness/restore and independent runnable resolver, with resource admission. No native browser login or production hosting.",
+  "anchors": [
+    {
+      "symbol": "openspec/changes/add-native-identity-authority/design.md",
+      "invariant": "Accepted authority contract c7ea352 and r2 handoffs."
+    },
+    {
+      "symbol": "openspec/changes/update-native-custody-release-policy/design.md",
+      "invariant": "Accepted release policy; real-signature next/handoff evidence closes zan.5."
+    }
+  ],
+  "acceptance": {
+    "kind": "journey",
+    "journey": "The chosen independent resolution paths serve verifiable history; an old backup cannot authorize a write from a stale tip; loss of one permitted source follows the declared freshness policy and cannot silently rewind accepted authority. Export contains the records/signatures needed for independent checks."
+  },
+  "out_of_scope": [
+    {
+      "item": "browser approval/login, authority-profile changes, public deployment, guardian/passkey/EVM work",
+      "tracked_as": "quf.8/.9 or separate intention"
+    }
+  ],
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "openspec/changes/add-native-history-resolution",
+      "groups/identikey-core-quf.7",
+      "crates/identikey-server",
+      "crates/identikey-keys/src/native_authority.rs",
+      "Cargo.toml",
+      "Cargo.lock",
+      ".sqlx",
+      "scripts/native-history-journey.sh",
+      "../identikey-desktop/src-tauri/src/native_resolution.rs",
+      "../identikey-desktop/src-tauri/src/native_history.rs",
+      "../identikey-desktop/src-tauri/src/wallet.rs",
+      "../identikey-desktop/src-tauri/src/lib.rs",
+      "../identikey-desktop/src-tauri/Cargo.toml",
+      "../identikey-desktop/src-tauri/Cargo.lock",
+      "../identikey-desktop/src/lib/identity.ts",
+      "../identikey-desktop/src/routes/+page.svelte",
+      "../identikey-protocol/docs/standards/identikey-native-history-service-v1.md",
+      "../identikey-protocol/docs/standards/vectors/native-history-service-v1"
+    ],
+    "do_not": [
+      "fold",
+      "push",
+      "deploy",
+      "edit shared docs or living specs",
+      "touch another lane or lease"
+    ]
+  },
+  "load_class": "intention-critical",
+  "rigor": "architecture",
+  "density": "standard",
+  "surface": "packet-only",
+  "inherited": [
+    ".5 desktop f03c11b and .6 core7a7bc6c accepted runtime.",
+    "Existing resolver set supplies K2 before consequential record signing. N2 withheld => refuse; operator-withheld success only predeclared N3.",
+    "Public ingest needs bounded aggregate/per-XID expensive replay work.",
+    "No public operator-only pin endpoint; no native/hosted mode migration."
+  ]
+}

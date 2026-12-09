@@ -1,0 +1,41 @@
+{
+  "id": "pkt-act-add-pq-state-chain",
+  "node_id": "identikey-core-pgz.1",
+  "change_id": "add-pq-state-chain",
+  "role": "worker",
+  "goal": "Implement the accepted pq-state-chain v1 caller-supplied codec and verifier in the sibling repo /Users/dukejones/work/IdentiKey/identikey-protocol, crate identikey-auth. The contract is openspec/changes/add-pq-state-chain/specs/pq-state-chain/spec.md in identikey-core (accepted in reviews/2026-10-27-advise-2.md by astra-arch-review). Do not redesign it.\n\nWork only in identikey-protocol on main. Add crates/identikey-auth/src/state.rs and wire it from lib.rs. Put tests in crates/identikey-auth/tests/pq_state.rs. You may add an error variant in src/error.rs. Use the existing canonical CBOR codec in src/cbor.rs, PqPublicKey / ClassicalPublicKey, and verify_pq / verify_classical. ML-DSA context parameter stays empty (&[]), matching signer.rs sign_pq and verify_pq. The domain separation is inside the signed bytes.\n\nUnsigned record is a canonical dCBOR map. Reject unknown keys, non-canonical encoding, and any version other than 1 before treating the rest as v1. v1 fields: v (uint 1), xid (32-byte bstr), seq (uint, first record is 1), prev (32-byte bstr, key absent on the first record, not null), control, operational. control is one map: alg text \"ml-dsa-65\", key bstr of the raw 1952-byte ML-DSA-65 public key, threshold uint 1. Any other alg, length, key count, or threshold is rejected. operational is an array of maps {alg text, key bstr, privileges array of text, not_before uint or absent, not_after uint or absent}. Empty array is valid. Operational keys are committed and are not authority.\n\nDigest is SHA-256 of the unsigned record's canonical bytes only. signing payload is the canonical dCBOR array [text \"identikey-pq-state/v1\", bstr of those unsigned bytes]. Detached signatures cover that payload. They are not inside the hashed map.\n\nNew-identity check: xid equals SHA-256 of the control public key's existing canonical encoding, PqPublicKey { alg: MlDsa65, bytes }.to_value().to_bytes(). That is this crate's key CBOR. Do not import identikey-core and do not hash a bc-components SigningPublicKey. Pin the encoding with a test.\n\nTrust is a value the caller keeps. No disk, no resolver, no server digest. It remembers at most one anchor digest and one head, plus the parent control key and parent (prev, seq) needed to recognize a later sibling, plus a fork flag. authority() is None when the fork flag is set, even if a head was accepted earlier, and a later lookup of that head's digest does not restore it. Further records after a fork do not restore authority.\n\nobserve(trust, record, sigs, elect, classical_sound) -> Result<trust>:\n\n1. New identity, only when there is no head and no fork. seq is 1, prev is absent, xid equals SHA-256 of the control key encoding, and that control key's ML-DSA-65 signature verifies. classical_sound is ignored. An Elect signature is not required. Set the head. Leave the anchor empty. A second different seq-1 record after a head exists is rejected and does not clear the head and is not a fork.\n\n2. Migration, only when there is no head and no fork, and the xid does not equal that control-key digest. seq is 1, prev is absent. The caller-supplied Elect public key and the record's control key both have verifying signatures over the same payload. If classical_sound is true, accept and store the digest as both anchor and head. If classical_sound is false, accept only when the digest equals the stored anchor, and if the head is empty set the head to that record. If classical_sound is false and no anchor is stored, reject and leave trust unchanged. Replaying the anchor after the head has moved does not move the head. A different seq-1 record does not replace an established chain. A classical signature with no verifying control signature never creates a head.\n\n3. Rotation, only when authority() is Some. prev equals the head digest, seq is head seq + 1, xid is unchanged, the previous control key's signature verifies. If the new control key differs, that new key's signature also verifies. A classical signature does not replace the control signature. On success the anchor stays, the head advances, and the previous control key is retained as the parent. A classical-only update does not advance the head.\n\n4. Duplicity. A different record that is a valid successor of the same parent (same prev and seq as the accepted head, signed by the parent control key) sets the fork and clears authority, whichever sibling arrived first. An identical repeat of a record already accepted is not a fork. A signature that fails is not a second branch and leaves the current authority in place.\n\nDo not change verify_response, challenge fingerprints, URN grants, passkeys, or any identikey-core HTTP handler. Do not add a proof log, a session MAC, or ML-KEM. Do not edit the OpenSpec change, living specs, or tasks.md. Stop when cargo test -p identikey-auth is green in identikey-protocol. The conductor persists.",
+  "assignee": {
+    "id": "agt-opus-implement",
+    "kind": "model",
+    "harness": "claude",
+    "interface": "claude-opus-5-5",
+    "effort": "high",
+    "family": "opus",
+    "signing": {"mode": "stand-in", "stand_in_id": "agt-opus-implement"}
+  },
+  "requester": {
+    "id": "agt-conductor",
+    "kind": "group",
+    "harness": "grok",
+    "signing": {"mode": "stand-in", "stand_in_id": "agt-conductor"}
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "identikey-protocol/crates/identikey-auth/src/state.rs",
+      "identikey-protocol/crates/identikey-auth/src/lib.rs",
+      "identikey-protocol/crates/identikey-auth/src/error.rs",
+      "identikey-protocol/crates/identikey-auth/tests/pq_state.rs"
+    ],
+    "do_not": ["fold", "push", "flip banner"]
+  },
+  "acceptance": {
+    "kind": "command",
+    "command": "cargo test -p identikey-auth"
+  },
+  "load_class": "intention-critical",
+  "rigor": "architecture",
+  "density": "explicit",
+  "surface": "packet-only",
+  "capability": "pq-state-chain"
+}

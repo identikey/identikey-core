@@ -1,0 +1,46 @@
+{
+  "id": "pkt-act-add-hybrid-transport",
+  "node_id": "identikey-core-5gh.5",
+  "change_id": "add-hybrid-transport",
+  "role": "worker",
+  "goal": "Implement the accepted add-hybrid-transport contract. The accepted delta is openspec/changes/add-hybrid-transport/specs/passkeys/spec.md at commit a6c3a8b, reviewed in reviews/2026-10-27-advise-2.md by opus-arch-review. Do not redesign it.\n\nIn crates/identikey-server/src/ceremonies.rs, passkey_manager_compat (around line 494) currently removes hints and authenticatorAttachment. Stop deleting hints. After that removal point, set hints to exactly client-device, hybrid, security-key, in that order, on both creation options and request options. Every begin path goes through client_public_key (around line 442) and then this function, including begin_assert (ceremonies.rs:219 and :225), begin_device_assert (:250), and begin_managed_assert (:345). Keep authenticatorAttachment absent. Keep residentKey required, requireResidentKey true, and userVerification required on registration. Do not send a one-value list, a two-value list, or hints: []. Absent is not this server's output; these ceremonies send the three values. Do not add a route, a QR, or a caBLE implementation. Do not call getTransports() and do not set transports on credential descriptors. Rewrite the doc comment on passkey_manager_compat so it states this list rule.\n\nUpdate the existing sqlx test register_options_match_rp_id_and_stable_user_id in crates/identikey-server/src/main.rs (the assert at line 3105 currently expects hints to be null). Assert the exact hint array and order, and that authenticatorAttachment is absent. Add the same asserts for discoverable assertion, allow-list assertion, and the managed allow-list begin, using the existing ceremony test helpers. Name each new test so it contains hybrid_hint. A phone ceremony is not verified on hardware; do not claim one.\n\nCheck the five implementation boxes in openspec/changes/add-hybrid-transport/tasks.md when those asserts pass. Leave Fresh advise checked. Stop when the focused test command is green. The conductor persists.",
+  "assignee": {
+    "id": "agt-sol-implement",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "effort": "medium",
+    "family": "sol",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-sol-implement"
+    }
+  },
+  "requester": {
+    "id": "agt-conductor",
+    "kind": "group",
+    "harness": "grok",
+    "signing": {
+      "mode": "stand-in",
+      "stand_in_id": "agt-conductor"
+    }
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "crates/identikey-server/src/ceremonies.rs",
+      "crates/identikey-server/src/main.rs",
+      "openspec/changes/add-hybrid-transport/tasks.md"
+    ],
+    "do_not": ["fold", "push", "flip banner"]
+  },
+  "acceptance": {
+    "kind": "command",
+    "command": "cargo test -p identikey-server -- register_options_match_rp_id_and_stable_user_id hybrid_hint --test-threads=1"
+  },
+  "load_class": "structure-clear",
+  "rigor": "architecture",
+  "density": "explicit",
+  "surface": "packet-only",
+  "capability": "passkeys"
+}

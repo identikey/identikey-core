@@ -164,3 +164,30 @@ See morphist-tools `CONVENTIONS.md`.
   the service profile. One gate order shared by every signing route, with
   a table of invariant by path, ended them.
   (identikey-protocol `docs/standards/identikey-group-service-v1.md` §6)
+
+- 2026-12-02 — Wallet/recrypt signing is Ed25519 plus optional ML-DSA-87,
+  while auth state-chain v1 requires one ML-DSA-65 control key. Matching the
+  wallet needs a versioned extension, not a rename of v1. Wallet raw-key
+  fingerprints, auth algorithm-tagged fingerprints, and inception-derived
+  XIDs are three distinct hashes. (`docs/native-self-custody.md`)
+- 2026-12-02 — The compact state-chain `Trust` detects a sibling of the
+  current head, not arbitrary historical forks after that head advances.
+  It is not durable storage or a latest-head service. Preserve that limit
+  when extending it into personal identity history.
+  (`identikey-protocol/crates/identikey-auth/src/state.rs`)
+
+- 2026-12-02 — Fable's native-history consult exposed two missed release
+  obligations: ADR-007 C3/C4 resolver diversity and ADR-008 pre-rotation
+  support before the first C3/C4 identity. Optional enablement does not
+  waive implementation, and backup/export is not resolver diversity.
+  (`docs/native-self-custody.md`)
+- 2026-12-02 — `xid_for_control_key` hashes a PQ `{alg, key}` map;
+  bc-components 0.31.1 `XID::new` hashes tagged `SigningPublicKey` CBOR
+  (Ed25519: tag 40022, `[2, bytes]`). Extending the former to classical
+  keys would not preserve the latter's XID. Pin inception byte vectors.
+  (`identikey-auth/src/state.rs`, `bc-components/src/id/xid.rs`)
+- 2026-12-02 — State digests commit unsigned records. A timestamp over
+  that digest cannot prove the authorization signatures existed then.
+  A timestamp-based migration policy must define its complete evidence
+  commitment and cannot replace freshness or conflict rules.
+  (`docs/native-self-custody.md`, Fable consult disposition)
