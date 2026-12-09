@@ -69,7 +69,7 @@ const TECHNICAL_DETAILS: &str = "<details id=\"technical\" hidden>\
 
 /// Production assertion page for `GET /authorize/passkey`.
 #[must_use]
-pub fn passkey_login(ceremony_json: &str, used_here: &[String]) -> String {
+pub fn passkey_login(ceremony_json: &str, used_here: &[String], native_app: bool) -> String {
     let json = json_for_script(ceremony_json);
     let remembered = device_passkey_line(used_here);
     shell(
@@ -100,8 +100,15 @@ pub fn passkey_login(ceremony_json: &str, used_here: &[String]) -> String {
              {TECHNICAL_DETAILS}\
              <script type=\"application/json\" id=\"ceremony\">{json}</script>\
              <script>{COMMON_JS}\n{LOGIN_JS}</script>\
+             {}\
              <p><a id=\"password-link\" href=\"/authorize/password\">Sign in with password</a></p>\
-             <script>document.getElementById('password-link').search = location.search;</script>"
+             <script>document.getElementById('password-link').search = location.search;</script>",
+            if native_app {
+                "<p><a id=\"native-app\" href=\"/native-approval/park\">Sign in with the IdentiKey app</a></p>\
+                 <script>document.getElementById('native-app').search = location.search;</script>"
+            } else {
+                ""
+            }
         ),
     )
 }
@@ -562,11 +569,12 @@ mod tests {
     /// week without being embedded, so pin the wiring and the ids they use.
     #[test]
     fn hosted_pages_embed_recovery_ui() {
-        let login = passkey_login(r#"{"session":"s","publicKey":{}}"#, &[]);
+        let login = passkey_login(r#"{"session":"s","publicKey":{}}"#, &[], false);
         assert!(!login.contains("device-passkeys"));
         let remembered = passkey_login(
             r#"{"session":"s","publicKey":{}}"#,
             &["1Password".into(), "Desk <mac>".into()],
+            false,
         );
         assert!(remembered.contains("This browser has used 1Password and Desk &lt;mac&gt;."));
         assert!(!remembered.contains("Desk <mac>"));

@@ -76,7 +76,8 @@ struct AppState {
     managed_keys: Arc<ManagedKeyring>,
     /// Loopback registrar. Discovery advertises `/register` only when this is set.
     local_register: bool,
-    /// `IDENTIKEY_NATIVE_APPROVAL` is exactly `1`. `/authorize` then parks.
+    /// `IDENTIKEY_NATIVE_APPROVAL` is exactly `1`. The passkey page then
+    /// offers the app. `/authorize` itself still goes to the passkey page.
     native_approval: bool,
 }
 
@@ -1165,7 +1166,7 @@ async fn passkey_login_page(
                 "publicKey": public_key,
             });
             let (labels, cookie) = browser_passkey_labels(&state, &headers).await;
-            let body = pages::passkey_login(&options.to_string(), &labels);
+            let body = pages::passkey_login(&options.to_string(), &labels, state.native_approval);
             let mut response = (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -1389,30 +1390,11 @@ async fn jwks(State(state): State<AppState>) -> Response {
 async fn authorize(
     State(state): State<AppState>,
     Query(params): Query<AuthorizeParams>,
-    headers: HeaderMap,
+    _headers: HeaderMap,
     OriginalUri(uri): OriginalUri,
 ) -> Response {
     let query = authorize_query(&params);
     match state.provider.validate_authorize(&query) {
-        Ok(_) if state.native_approval => {
-            let svc = native_approval::NativeApproval {
-                store: state.store.clone(),
-                provider: Arc::clone(&state.provider),
-                accounts: Arc::clone(&state.accounts),
-                issuer: state.provider.issuer().to_string(),
-                now_override: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                fail_issue: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            };
-            let pending = identikey_oidc::PendingAuthorization {
-                client_id: params.client_id.clone().unwrap_or_default(),
-                redirect_uri: params.redirect_uri.clone().unwrap_or_default(),
-                code_challenge: params.code_challenge.clone().unwrap_or_default(),
-                state: params.state.clone(),
-                nonce: params.nonce.clone(),
-                scope: params.scope.clone().unwrap_or_else(|| "openid".into()),
-            };
-            native_approval::park_authorize(&svc, pending, &headers).await
-        }
         Ok(_) => {
             let suffix = uri.query().unwrap_or("");
             let location = format!("/authorize/passkey?{suffix}");
@@ -2178,7 +2160,8 @@ async fn main() -> Result<(), BoxError> {
             approval,
         ),
         native,
-        ),
+        )
+        .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await?;
@@ -4961,6 +4944,119 @@ mod tests {
             "expected passkey login redirect, got {location}"
         );
         assert!(location.contains("code_challenge="));
+    }
+
+    #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+    async fn passkey_sign_in_still_completes_when_native_approval_is_on(pool: sqlx::PgPool) {
+        use axum::body::{self, Body};
+        use axum::http::{Request, StatusCode};
+        use bc_components::PrivateKeyBase;
+        use identikey_keys::{CustodyRung, c2_native};
+        use tower::ServiceExt;
+        use url::Url;
+        use webauthn_authenticator_rs::prelude::WebauthnAuthenticator;
+        use webauthn_authenticator_rs::softpasskey::SoftPasskey;
+        use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse};
+
+        let store = KeysStore::from_pool(pool);
+        let doc = c2_native(&PrivateKeyBase::new(), &PrivateKeyBase::new()).unwrap();
+        let xid = store.create_managed(CustodyRung::C2, &doc, &[0x51, 0x47]).await.unwrap();
+        let accounts = Arc::new(account::AccountSessions::default());
+        let cookie = format!("identikey_account={}", accounts.issue(xid).unwrap());
+        let app = router_with_keyring(
+            store.clone(),
+            test_provider(),
+            false,
+            test_webauthn(),
+            accounts,
+            Arc::new(ManagedKeyring::single("test", [0x6d; 32])),
+            None,
+            true,
+        );
+        let begin = app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/webauthn/register/begin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &cookie)
+                .body(Body::from(format!(r#"{{"xid":"{xid}"}}"#)))
+                .unwrap(),
+        ).await.unwrap();
+        assert_eq!(begin.status(), StatusCode::OK);
+        let begin_json: serde_json::Value = serde_json::from_slice(
+            &body::to_bytes(begin.into_body(), usize::MAX).await.unwrap(),
+        ).unwrap();
+        let mut public_key = begin_json["publicKey"].clone();
+        public_key["authenticatorSelection"]["residentKey"] = "discouraged".into();
+        public_key["authenticatorSelection"]["requireResidentKey"] = false.into();
+        let origin = Url::parse("https://auth.identikey.me").unwrap();
+        let mut authenticator = WebauthnAuthenticator::new(SoftPasskey::new(true));
+        let cred = authenticator.do_registration(
+            origin.clone(),
+            CreationChallengeResponse { public_key: serde_json::from_value(public_key).unwrap() },
+        ).unwrap();
+        let finish = app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/webauthn/register/finish")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::json!({
+                    "session": begin_json["session"],
+                    "xid": xid.to_string(),
+                    "credential": cred,
+                }).to_string()))
+                .unwrap(),
+        ).await.unwrap();
+        assert_eq!(finish.status(), StatusCode::OK);
+        let challenge = s256_challenge(VERIFIER);
+        let authorize = app.clone().oneshot(
+            Request::builder()
+                .uri(format!("/authorize?{}", authorize_qs(&challenge)))
+                .body(Body::empty())
+                .unwrap(),
+        ).await.unwrap();
+        assert_eq!(authorize.status(), StatusCode::FOUND);
+        let location = authorize.headers().get(header::LOCATION).unwrap().to_str().unwrap().to_owned();
+        assert!(location.starts_with("/authorize/passkey?"));
+        let page = app.clone().oneshot(
+            Request::builder().uri(&location).body(Body::empty()).unwrap(),
+        ).await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let html = String::from_utf8(body::to_bytes(page.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        assert!(html.contains("id=\"go\""));
+        assert!(html.contains("id=\"native-app\""));
+        let ceremony = html.split("id=\"ceremony\">").nth(1).unwrap().split("</script>").next().unwrap();
+        let ceremony: serde_json::Value = serde_json::from_str(ceremony).unwrap();
+        let passkeys = store.list_passkeys(xid).await.unwrap();
+        let mut public_key = ceremony["publicKey"].clone();
+        public_key["allowCredentials"] = serde_json::json!([{
+            "type": "public-key",
+            "id": passkeys[0].credential_id,
+        }]);
+        let assertion = authenticator.do_authentication(
+            origin,
+            RequestChallengeResponse {
+                public_key: serde_json::from_value(public_key).unwrap(),
+                mediation: None,
+            },
+        ).unwrap();
+        let done = app.oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/authorize/passkey")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::json!({
+                    "session": ceremony["session"],
+                    "credential": assertion,
+                }).to_string()))
+                .unwrap(),
+        ).await.unwrap();
+        assert_eq!(done.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &body::to_bytes(done.into_body(), usize::MAX).await.unwrap(),
+        ).unwrap();
+        assert!(body["redirect"].as_str().unwrap().contains("code="), "{body}");
     }
 
     #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]

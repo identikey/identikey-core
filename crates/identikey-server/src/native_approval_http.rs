@@ -911,3 +911,136 @@ async fn prune_keeps_live_lineage(pool: PgPool) {
         .unwrap();
     assert_eq!(kept, 1);
 }
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn mint_through_a_real_listener(pool: PgPool) {
+    let world = world(pool).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = world.app.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let body = format!(r#"{{"xid":"{}","mode":"local"}}"#, Xid::from_bytes(world.xid));
+    let request = format!(
+        "POST /native-approval/tickets HTTP/1.1\r\nHost: 127.0.0.1\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8(buf).unwrap();
+    assert!(text.starts_with("HTTP/1.1 201"), "{text}");
+    assert!(text.contains("app_secret"), "{text}");
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn pages_keep_req_and_claim_sets_the_cookie(pool: PgPool) {
+    let world = world(pool).await;
+    let qs = "response_type=code&client_id=smoke&redirect_uri=http://127.0.0.1:9999/cb&code_challenge=challenge-challenge-challenge-challenge-ch&code_challenge_method=S256";
+    let (status, _, _) = call(
+        &world.app,
+        Request::builder().uri(format!("/authorize?{qs}")).body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FOUND);
+    let response = world.app.clone().oneshot(
+        Request::builder().uri(format!("/native-approval/park?{qs}")).body(Body::empty()).unwrap(),
+    ).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = String::from_utf8(axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap().to_vec()).unwrap();
+    assert!(html.contains("localStorage.setItem('identikey.native.req'"));
+    assert!(html.contains("data-req="));
+    assert!(html.contains("/native-approval/complete"));
+    assert!(html.contains("/native-approval/cancel"));
+    assert!(html.contains("/authorize/passkey"));
+    let attach = world.app.clone().oneshot(
+        Request::builder().uri("/native-approval/attach").body(Body::empty()).unwrap(),
+    ).await.unwrap();
+    let attach_html = String::from_utf8(axum::body::to_bytes(attach.into_body(), 1_000_000).await.unwrap().to_vec()).unwrap();
+    assert!(attach_html.contains("/native-approval/attach"));
+    assert!(attach_html.contains("first-party-session"));
+    assert!(attach_html.contains("localStorage.getItem('identikey.native.req')"));
+    let ticket = mint(&world, world.xid).await;
+    let (status, _, cookie) = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/claim")
+            .header("content-type", "application/json")
+            .body(Body::from(format!(
+                r#"{{"tkt":"{}","attach_secret":"{}"}}"#,
+                ticket.tkt, ticket.attach_secret
+            )))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(cookie.contains("__Host-identikey-bind="));
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn approval_window_follows_the_request_after_attach(pool: PgPool) {
+    let world = world(pool).await;
+    let t0 = 1_700_000_000u64;
+    world.native.now_override.store(t0, std::sync::atomic::Ordering::Relaxed);
+    let ticket = mint(&world, world.xid).await;
+    let (req, cookie) = create_first_party(&world).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    world.native.now_override.store(t0 + 125, std::sync::atomic::Ordering::Relaxed);
+    let view = ticket_json(&world, &ticket).await;
+    assert_eq!(view["ticket_state"], "attached", "{view}");
+    let transcript = transcript_from(&view, world.xid, world.head, world.device, None);
+    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    world.native.now_override.store(t0 + 400, std::sync::atomic::Ordering::Relaxed);
+    let later = ticket_json(&world, &ticket).await;
+    assert_eq!(later["ticket_state"], "expired", "{later}");
+    assert_eq!(later["request_state"], "expired");
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn redirect_uses_the_url_builder(pool: PgPool) {
+    let world = world(pool).await;
+    let pending = identikey_oidc::PendingAuthorization {
+        client_id: "smoke".into(),
+        redirect_uri: "http://127.0.0.1:9999/cb?tenant=1".into(),
+        code_challenge: b64(&sha256(b"verifier-verifier-verifier-verifier-verifier")),
+        state: Some("a+b&c#d".into()),
+        nonce: None,
+        scope: "openid".into(),
+    };
+    let parked = crate::native_approval::park_authorize(&world.native, pending, &axum::http::HeaderMap::new()).await;
+    let cookie = cookie_pair(parked.headers().get(header::SET_COOKIE).and_then(|v| v.to_str().ok()).unwrap());
+    let req: String = sqlx::query_scalar("SELECT encode(req, 'base64') FROM native_approval_requests")
+        .fetch_one(&world.pool).await.unwrap();
+    let req = req.replace('+', "-").replace('/', "_").trim_end_matches('=').to_string();
+    let ticket = mint(&world, world.xid).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    let view = ticket_json(&world, &ticket).await;
+    let transcript = transcript_from(&view, world.xid, world.head, world.device, Some(identikey_auth::browser_approval::OidcFields {
+        client_id: "smoke".into(),
+        redirect_uri: "http://127.0.0.1:9999/cb?tenant=1".into(),
+        code_challenge: b64(&sha256(b"verifier-verifier-verifier-verifier-verifier")),
+        scope: "openid".into(),
+        nonce: None,
+        rp_state: Some(sha256(b"a+b&c#d")),
+    }));
+    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    let (status, json, _) = complete(&world, &req, &cookie).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let redirect = json["redirect"].as_str().unwrap();
+    let parsed = url::Url::parse(redirect).unwrap();
+    assert_eq!(parsed.query_pairs().find(|(k, _)| k == "tenant").unwrap().1, "1");
+    assert_eq!(parsed.query_pairs().filter(|(k, _)| k == "code").count(), 1);
+    assert_eq!(parsed.query_pairs().find(|(k, _)| k == "state").unwrap().1, "a+b&c#d");
+}
