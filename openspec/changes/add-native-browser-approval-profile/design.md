@@ -289,9 +289,10 @@ attach tab is opened by the operating system.
    to this browser's binding cookie (setting one if absent). A ticket
    is claimed once. A claim from a second browser cancels the ticket
    and any request attached to it.
-5. **Attach.** The page lists this browser's pending requests (one in
-   the usual case) and the ticket's declared identity, and asks for a
-   click. On the click the OP binds one request to the ticket, sets
+5. **Attach.** The page reads this browser's pending request from
+   storage scoped to the issuer origin (the parked page put `req`
+   there; the OP has no call that lists requests), shows it and the
+   ticket's declared identity, and asks for a click. On the click the OP binds one request to the ticket, sets
    `iat`/`exp`, and both rows move to `attached`. A request attaches
    once. A second attempt to attach it elsewhere cancels it.
 6. The app, polling with its app secret, receives the OP's transcript
