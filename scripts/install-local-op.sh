@@ -38,6 +38,7 @@ if [[ ! -f "$env_file" ]]; then
   cat >"$env_file" <<EOF
 IDENTIKEY_LOCAL_REGISTER=1
 IDENTIKEY_DEV_LOGIN=1
+IDENTIKEY_NATIVE_APPROVAL=1
 IDENTIKEY_BIND=127.0.0.1:8070
 IDENTIKEY_ISSUER=http://127.0.0.1:8070
 IDENTIKEY_DATA_DIR=$(printf '%q' "$data_dir")
@@ -50,6 +51,12 @@ EOF
   echo "wrote ${env_file} (mode 0600). The wrap key stays in that file."
 else
   echo "left existing ${env_file} in place"
+fi
+
+# The wrap key stays. Append the flag when an older env file lacks it.
+if ! grep -q '^IDENTIKEY_NATIVE_APPROVAL=' "$env_file"; then
+  printf '\nIDENTIKEY_NATIVE_APPROVAL=1\n' >>"$env_file"
+  echo "appended IDENTIKEY_NATIVE_APPROVAL=1 to ${env_file}"
 fi
 
 if ! psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='${db_name}'" | grep -q 1; then
@@ -116,3 +123,39 @@ fi
 
 echo "identikey-local is up at http://127.0.0.1:8070"
 echo "register a client with POST /register (loopback redirects only)"
+
+# intentional.agency on this machine. The secret is the one already in
+# that app's env (IDENTIKEY_CLIENT_SECRET). An empty value stops here
+# rather than minting a second secret. Pairwise sector is the redirect host.
+secret="${IDENTIKEY_CLIENT_SECRET:-}"
+if [[ -z "$secret" ]]; then
+  echo "intentional.agency is not registered: IDENTIKEY_CLIENT_SECRET is empty." >&2
+  echo "Set it to the secret in the app's env and re-run. Do not mint a second secret." >&2
+  exit 1
+fi
+register_body="$(mktemp)"
+python3 - "$secret" >"$register_body" <<'PY'
+import json, sys
+print(json.dumps({
+    "client_id": "intentional.agency",
+    "client_name": "intentional.agency",
+    "redirect_uris": ["http://127.0.0.1:5173/auth/callback"],
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"],
+    "token_endpoint_auth_method": "client_secret_basic",
+    "subject_type": "pairwise",
+    "sector_identifier": "127.0.0.1",
+    "scope": "openid",
+    "client_secret": sys.argv[1],
+}))
+PY
+code="$(curl -sS -o /dev/null -w '%{http_code}' \
+  -X POST "http://127.0.0.1:8070/register" \
+  -H 'content-type: application/json' \
+  --data-binary @"$register_body")"
+rm -f "$register_body"
+if [[ "$code" != "201" && "$code" != "200" ]]; then
+  echo "POST /register for intentional.agency failed: HTTP ${code}" >&2
+  exit 1
+fi
+echo "registered intentional.agency (redirect http://127.0.0.1:5173/auth/callback)"
