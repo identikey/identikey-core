@@ -735,7 +735,7 @@ async fn approve(
         }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let Some((state, exp, mismatches, attempts, hash, declared)) = ticket else {
+    let Some((_state, _exp, _mismatches, attempts, hash, _declared)) = ticket else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
     if !same_bytes(hash.as_slice(), &sha256(&app_secret)) {
@@ -770,6 +770,41 @@ async fn approve(
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
+    // The attempt counts even when the rest of this call refuses. Later
+    // returns drop the transaction, which used to roll the increment back
+    // and leave the cap unreachable.
+    if tx.commit().await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let mut tx = match svc.store.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(LOCK_TIMEOUT)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let ticket: Option<(String, i64, i32, Vec<u8>)> = match sqlx::query_as(
+        "SELECT state, exp, mismatch_count, xid
+         FROM native_approval_tickets WHERE tkt = $1 FOR UPDATE",
+    )
+    .bind(&tkt)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(row) => row,
+        Err(err) if is_lock_timeout(&err) => {
+            return json_err(StatusCode::SERVICE_UNAVAILABLE, "busy");
+        }
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let Some((state, exp, mismatches, declared)) = ticket else {
+        return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    };
     if state == "cancelled" {
         return json_err(StatusCode::CONFLICT, "cancelled");
     }
