@@ -161,6 +161,10 @@ async fn world(pool: PgPool) -> World {
     World { app, pool, native, xid, device, control, genesis, head }
 }
 
+fn origin() -> &'static str {
+    "http://127.0.0.1:8080"
+}
+
 fn peer(req: Request<Body>, port: u16) -> Request<Body> {
     let mut req = req;
     req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 1], port))));
@@ -224,6 +228,7 @@ async fn create_first_party(world: &World) -> (String, String) {
                 .method("POST")
                 .uri("/native-approval/requests")
                 .header("content-type", "application/json")
+                .header("origin", origin())
                 .body(Body::from(r#"{"purpose":"first-party-session"}"#))
                 .unwrap(),
             2,
@@ -241,6 +246,7 @@ async fn claim(world: &World, ticket: &Ticket, cookie: &str) -> StatusCode {
             .method("POST")
             .uri("/native-approval/claim")
             .header("content-type", "application/json")
+            .header("origin", origin())
             .header("cookie", cookie)
             .body(Body::from(format!(
                 r#"{{"tkt":"{}","attach_secret":"{}"}}"#,
@@ -259,6 +265,7 @@ async fn attach(world: &World, ticket: &Ticket, req: &str, cookie: &str) -> (Sta
             .method("POST")
             .uri("/native-approval/attach")
             .header("content-type", "application/json")
+            .header("origin", origin())
             .header("cookie", cookie)
             .body(Body::from(format!(
                 r#"{{"tkt":"{}","req":"{}","attach_secret":"{}"}}"#,
@@ -342,6 +349,7 @@ async fn complete(world: &World, req: &str, cookie: &str) -> (StatusCode, Value,
             .method("POST")
             .uri("/native-approval/complete")
             .header("content-type", "application/json")
+            .header("origin", origin())
             .header("cookie", cookie)
             .body(Body::from(format!(r#"{{"req":"{req}"}}"#)))
             .unwrap(),
@@ -434,7 +442,7 @@ async fn oidc_code_pkce_refresh_and_privacy(pool: PgPool) {
         nonce: Some("n".into()),
         scope: "openid".into(),
     };
-    let parked = crate::native_approval::park_authorize(&world.native, pending, &axum::http::HeaderMap::new()).await;
+    let parked = crate::native_approval::park_authorize(&world.native, pending, &axum::http::HeaderMap::new(), [0u8; 32]).await;
     let cookie = cookie_pair(
         parked.headers().get(header::SET_COOKIE).and_then(|v| v.to_str().ok()).unwrap(),
     );
@@ -712,6 +720,7 @@ async fn attach_failures_and_replay(pool: PgPool) {
             .method("POST")
             .uri("/native-approval/attach")
             .header("content-type", "application/json")
+            .header("origin", origin())
             .header("cookie", &cookie)
             .body(Body::from(format!(
                 r#"{{"tkt":"{}","req":"{}","attach_secret":"{}"}}"#,
@@ -857,6 +866,7 @@ async fn malformed_approval_and_used_means_completion(pool: PgPool) {
             .method("POST")
             .uri("/native-approval/status")
             .header("content-type", "application/json")
+            .header("origin", origin())
             .body(Body::from(format!(r#"{{"req":"{req}"}}"#)))
             .unwrap(),
     )
@@ -968,7 +978,7 @@ async fn pages_keep_req_and_claim_sets_the_cookie(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::FOUND);
     let response = world.app.clone().oneshot(
-        Request::builder().uri(format!("/native-approval/park?{qs}")).body(Body::empty()).unwrap(),
+        peer(Request::builder().uri(format!("/native-approval/park?{qs}")).body(Body::empty()).unwrap(), 9),
     ).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let html = String::from_utf8(axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap().to_vec()).unwrap();
@@ -991,6 +1001,7 @@ async fn pages_keep_req_and_claim_sets_the_cookie(pool: PgPool) {
             .method("POST")
             .uri("/native-approval/claim")
             .header("content-type", "application/json")
+            .header("origin", origin())
             .body(Body::from(format!(
                 r#"{{"tkt":"{}","attach_secret":"{}"}}"#,
                 ticket.tkt, ticket.attach_secret
@@ -1033,7 +1044,7 @@ async fn redirect_uses_the_url_builder(pool: PgPool) {
         nonce: None,
         scope: "openid".into(),
     };
-    let parked = crate::native_approval::park_authorize(&world.native, pending, &axum::http::HeaderMap::new()).await;
+    let parked = crate::native_approval::park_authorize(&world.native, pending, &axum::http::HeaderMap::new(), [0u8; 32]).await;
     let cookie = cookie_pair(parked.headers().get(header::SET_COOKIE).and_then(|v| v.to_str().ok()).unwrap());
     let req: String = sqlx::query_scalar("SELECT encode(req, 'base64') FROM native_approval_requests")
         .fetch_one(&world.pool).await.unwrap();

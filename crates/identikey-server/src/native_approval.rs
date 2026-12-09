@@ -41,6 +41,10 @@ const REQUEST_TTL: u64 = 600;
 const LOCK_TIMEOUT: &str = "2s";
 const RATE_LIMIT: i64 = 30;
 const RATE_WINDOW: u64 = 60;
+/// Approve attempts on one ticket. The standard has no code for the cap,
+/// so the attempt that reaches it cancels the ticket and returns `cancelled`.
+const APPROVE_CAP: i32 = 8;
+const PARKED_PER_SOURCE: i64 = 8;
 
 pub fn flag_from_env(raw: Option<&str>) -> Result<bool, BoxError> {
     match raw.map(str::trim).filter(|value| !value.is_empty()) {
@@ -178,6 +182,13 @@ pub async fn prune(pool: &sqlx::PgPool, now: u64) -> Result<u64, sqlx::Error> {
     let requests = sqlx::query(
         "DELETE FROM native_approval_requests r
          WHERE (
+             r.state IN ('created', 'attached', 'approved')
+             AND COALESCE(r.exp, extract(epoch FROM r.created_at)::bigint) < $3
+             AND NOT EXISTS (
+               SELECT 1 FROM native_approval_provenance p WHERE p.req = r.req
+             )
+           )
+           OR (
              r.transcript IS NULL
              AND r.state IN ('created', 'expired', 'cancelled', 'denied')
              AND r.created_at < to_timestamp($1)
@@ -193,18 +204,28 @@ pub async fn prune(pool: &sqlx::PgPool, now: u64) -> Result<u64, sqlx::Error> {
     )
     .bind(day as i64)
     .bind(issuance_grace as i64)
+    .bind(now as i64)
     .execute(&mut *tx)
     .await?
     .rows_affected();
     let tickets = sqlx::query(
         "DELETE FROM native_approval_tickets t
-         WHERE t.state IN ('expired', 'cancelled', 'used')
-           AND t.created_at < to_timestamp($1)
+         WHERE (
+             (
+               t.state IN ('minted', 'claimed', 'attached')
+               AND t.exp < $2
+             )
+             OR (
+               t.state IN ('expired', 'cancelled', 'used')
+               AND t.created_at < to_timestamp($1)
+             )
+           )
            AND NOT EXISTS (
              SELECT 1 FROM native_approval_requests r WHERE r.tkt = t.tkt
            )",
     )
     .bind(day as i64)
+    .bind(now as i64)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -310,23 +331,21 @@ fn is_unique(err: &sqlx::Error) -> bool {
         .is_some_and(|code| code == "23505")
 }
 
-/// Browser calls accept a missing fetch metadata header (the app and curl).
-/// A present `Sec-Fetch-Site` must be `same-origin` or `none`. A present
-/// `Origin` must be this issuer.
+/// The six browser calls require `Sec-Fetch-Site: same-origin` or an
+/// `Origin` equal to this issuer. A call with neither is refused. The
+/// desktop app does not call these routes.
 fn cross_site(headers: &HeaderMap, issuer: &str) -> Option<Response> {
-    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
-        if site != "same-origin" && site != "none" {
-            return Some(json_err(StatusCode::FORBIDDEN, "cross-site"));
-        }
-    }
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+    let site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    let origin_ok = origin.is_some_and(|origin| {
         let expected = url::Url::parse(issuer).ok().map(|url| url.origin());
         let got = url::Url::parse(origin).ok().map(|url| url.origin());
-        if expected.is_none() || got != expected {
-            return Some(json_err(StatusCode::FORBIDDEN, "cross-site"));
-        }
+        expected.is_some() && got == expected
+    });
+    if site == Some("same-origin") || origin_ok {
+        return None;
     }
-    None
+    Some(json_err(StatusCode::FORBIDDEN, "cross-site"))
 }
 
 fn terminal_request(state: &str) -> bool {
@@ -702,8 +721,8 @@ async fn approve(
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    let ticket: Option<(String, i64, i32, Vec<u8>, Vec<u8>)> = match sqlx::query_as(
-        "SELECT state, exp, mismatch_count, app_secret_hash, xid
+    let ticket: Option<(String, i64, i32, i32, Vec<u8>, Vec<u8>)> = match sqlx::query_as(
+        "SELECT state, exp, mismatch_count, approve_attempts, app_secret_hash, xid
          FROM native_approval_tickets WHERE tkt = $1 FOR UPDATE",
     )
     .bind(&tkt)
@@ -716,7 +735,7 @@ async fn approve(
         }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let Some((state, exp, mismatches, hash, declared)) = ticket else {
+    let Some((state, exp, mismatches, attempts, hash, declared)) = ticket else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
     if !same_bytes(hash.as_slice(), &sha256(&app_secret)) {
@@ -729,6 +748,27 @@ async fn approve(
     // ticket is `cancelled`.
     if let Some(answer) = stored_approval_answer(&mut tx, &tkt, &transcript_bytes).await {
         return answer;
+    }
+    if attempts >= APPROVE_CAP {
+        let _ = sqlx::query(
+            "UPDATE native_approval_tickets SET state = 'cancelled'
+             WHERE tkt = $1 AND state IN ('minted', 'claimed', 'attached')",
+        )
+        .bind(&tkt)
+        .execute(&mut *tx)
+        .await;
+        let _ = tx.commit().await;
+        return json_err(StatusCode::CONFLICT, "cancelled");
+    }
+    if sqlx::query(
+        "UPDATE native_approval_tickets SET approve_attempts = approve_attempts + 1 WHERE tkt = $1",
+    )
+    .bind(&tkt)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     if state == "cancelled" {
         return json_err(StatusCode::CONFLICT, "cancelled");
@@ -1122,7 +1162,9 @@ async fn create_request(
     }
     let now = svc.now();
     let source = source_of(peer);
-    if admit(svc.store.pool(), &source, now).await.is_err() {
+    if admit(svc.store.pool(), &source, now).await.is_err()
+        || parked_limit(svc.store.pool(), &source).await.is_err()
+    {
         return json_err(StatusCode::TOO_MANY_REQUESTS, "rate-limited");
     }
     let (secret, set_cookie) = match cookie_secret(&headers) {
@@ -1141,8 +1183,8 @@ async fn create_request(
     let exp = now + REQUEST_TTL;
     if sqlx::query(
         "INSERT INTO native_approval_requests
-            (req, purpose, srv, bind, state, exp, client_id, redirect_uri, code_challenge, scope, nonce, oauth_state, rp_state)
-         VALUES ($1, $2, $3, $4, 'created', $5, $6, $7, $8, $9, $10, $11, $12)",
+            (req, purpose, srv, bind, state, exp, client_id, redirect_uri, code_challenge, scope, nonce, oauth_state, rp_state, source)
+         VALUES ($1, $2, $3, $4, 'created', $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     )
     .bind(req.as_slice())
     .bind(&body.purpose)
@@ -1156,6 +1198,7 @@ async fn create_request(
     .bind(&body.nonce)
     .bind(&body.state)
     .bind(body.state.as_deref().map(|s| sha256(s.as_bytes()).to_vec()))
+    .bind(source.as_slice())
     .execute(svc.store.pool())
     .await
     .is_err()
@@ -1169,10 +1212,26 @@ async fn create_request(
 
 /// Park a validated `/authorize` as an OIDC request. The browser is sent
 /// to the waiting page. The passkey form is not used for this request.
+async fn parked_limit(pool: &sqlx::PgPool, source: &[u8]) -> Result<(), ()> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM native_approval_requests WHERE source = $1 AND state = 'created'",
+    )
+    .bind(source)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| ())?;
+    if count >= PARKED_PER_SOURCE {
+        Err(())
+    } else {
+        Ok(())
+    }
+}
+
 pub async fn park_authorize(
     svc: &NativeApproval,
     pending: PendingAuthorization,
     headers: &HeaderMap,
+    source: [u8; 32],
 ) -> Response {
     for text in [
         pending.client_id.as_str(),
@@ -1189,7 +1248,15 @@ pub async fn park_authorize(
             return json_err(StatusCode::BAD_REQUEST, code);
         }
     }
+    if let Some(state) = &pending.state {
+        if let Err(code) = text_ok(state) {
+            return json_err(StatusCode::BAD_REQUEST, code);
+        }
+    }
     let now = svc.now();
+    if parked_limit(svc.store.pool(), &source).await.is_err() {
+        return json_err(StatusCode::TOO_MANY_REQUESTS, "rate-limited");
+    }
     let (secret, set_cookie) = match cookie_secret(headers) {
         Some(existing) => {
             let headers = set_bind_cookie(&existing);
@@ -1204,8 +1271,8 @@ pub async fn park_authorize(
     let srv = random(32);
     if sqlx::query(
         "INSERT INTO native_approval_requests
-            (req, purpose, srv, bind, state, exp, client_id, redirect_uri, code_challenge, scope, nonce, oauth_state, rp_state)
-         VALUES ($1, 'oidc-authorization', $2, $3, 'created', $4, $5, $6, $7, $8, $9, $10, $11)",
+            (req, purpose, srv, bind, state, exp, client_id, redirect_uri, code_challenge, scope, nonce, oauth_state, rp_state, source)
+         VALUES ($1, 'oidc-authorization', $2, $3, 'created', $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(req.as_slice())
     .bind(srv.as_slice())
@@ -1218,6 +1285,7 @@ pub async fn park_authorize(
     .bind(&pending.nonce)
     .bind(&pending.state)
     .bind(pending.state.as_deref().map(|s| sha256(s.as_bytes()).to_vec()))
+    .bind(source.as_slice())
     .execute(svc.store.pool())
     .await
     .is_err()
@@ -1245,6 +1313,7 @@ async fn park_from_query(
     State(svc): State<NativeApproval>,
     Query(params): Query<ParkQuery>,
     headers: HeaderMap,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
 ) -> Response {
     let query = AuthorizeQuery {
         response_type: params.response_type,
@@ -1257,7 +1326,7 @@ async fn park_from_query(
         scope: params.scope,
     };
     match svc.provider.validate_authorize(&query) {
-        Ok(pending) => park_authorize(&svc, pending, &headers).await,
+        Ok(pending) => park_authorize(&svc, pending, &headers, source_of(peer)).await,
         Err(AuthorizeError::Redirect {
             uri,
             error,
@@ -1782,18 +1851,38 @@ async fn status(
     if let Some(resp) = cross_site(&headers, &svc.issuer) {
         return resp;
     }
-    let row: Option<(String, Vec<u8>)> = sqlx::query_as(
-        "SELECT state, bind FROM native_approval_requests WHERE req = $1",
+    let row: Option<(String, Vec<u8>, Option<i64>)> = sqlx::query_as(
+        "SELECT state, bind, exp FROM native_approval_requests WHERE req = $1",
     )
     .bind(&req)
     .fetch_optional(svc.store.pool())
     .await
     .unwrap_or(None);
-    let Some((state, bind)) = row else {
+    let Some((mut state, bind, exp)) = row else {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
     };
     if !same_bytes(bind.as_slice(), &sha256(&browser)) {
         return json_err(StatusCode::UNAUTHORIZED, "bad-secret");
+    }
+    if matches!(state.as_str(), "created" | "attached" | "approved")
+        && exp.unwrap_or(0) < svc.now() as i64
+    {
+        let _ = sqlx::query(
+            "UPDATE native_approval_requests SET state = 'expired' WHERE req = $1 AND state = $2",
+        )
+        .bind(&req)
+        .bind(&state)
+        .execute(svc.store.pool())
+        .await;
+        let _ = sqlx::query(
+            "UPDATE native_approval_tickets SET state = 'expired'
+             WHERE tkt = (SELECT tkt FROM native_approval_requests WHERE req = $1)
+               AND state = 'attached'",
+        )
+        .bind(&req)
+        .execute(svc.store.pool())
+        .await;
+        state = "expired".into();
     }
     Json(json!({ "state": state })).into_response()
 }

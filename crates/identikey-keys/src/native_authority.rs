@@ -767,23 +767,34 @@ async fn idempotency_hit(
     Ok(Some(Outcome::parse(&outcome)))
 }
 
+/// Counts the statements and the decode inside `load_authority`. Tests
+/// pin that unknown, hosted, and native XIDs take the same path.
+#[cfg(test)]
+pub static LOAD_AUTHORITY_STEPS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn load_step() {
+    #[cfg(test)]
+    {
+        LOAD_AUTHORITY_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 async fn load_authority(
     conn: &mut PgConnection,
     xid: &[u8; 32],
     classical_sound: bool,
     lock: bool,
 ) -> Result<Authority, StoreError> {
+    // Every caller runs the enrollment read, the head read, the record
+    // read, and one decode. The result is chosen after that work.
+    load_step();
     let mode: Option<String> =
         sqlx::query_scalar("SELECT mode FROM authority_enrollments WHERE xid = $1")
             .bind(xid.as_slice())
             .fetch_optional(&mut *conn)
             .await?;
-    let Some(mode) = mode else {
-        return Ok(Authority::Unknown);
-    };
-    if parse_mode(&mode)? != Mode::NativeV2 {
-        return Ok(Authority::NotNative);
-    }
+    load_step();
     let sql = if lock {
         "SELECT status, head_seq, head_digest, authority_if_sound, authority_if_unsound, pin_seq
          FROM native_authority_heads WHERE xid = $1 FOR UPDATE"
@@ -796,7 +807,35 @@ async fn load_authority(
         .fetch_optional(&mut *conn)
         .await
         .map_err(map_busy)?;
-    let row = row.ok_or(StoreError::Corrupt)?;
+    let digest: Vec<u8> = match &row {
+        Some(row) => row.try_get("head_digest")?,
+        None => vec![0u8; 32],
+    };
+    load_step();
+    let unsigned: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT unsigned FROM native_authority_records WHERE xid = $1 AND digest = $2",
+    )
+    .bind(xid.as_slice())
+    .bind(&digest)
+    .fetch_optional(&mut *conn)
+    .await?;
+    load_step();
+    let decoded = match &unsigned {
+        Some(bytes) => decode_operational(bytes)?,
+        None => {
+            let _ = decode_operational(&[]);
+            Vec::new()
+        }
+    };
+    let Some(mode) = mode else {
+        return Ok(Authority::Unknown);
+    };
+    if parse_mode(&mode)? != Mode::NativeV2 {
+        return Ok(Authority::NotNative);
+    }
+    let Some(row) = row else {
+        return Err(StoreError::Corrupt);
+    };
     let status: String = row.try_get("status")?;
     let chosen: Option<Vec<u8>> = if classical_sound {
         row.try_get("authority_if_sound")?
@@ -817,21 +856,15 @@ async fn load_authority(
         };
         return Ok(Authority::None { status, reason });
     };
-    let digest: Vec<u8> = row.try_get("head_digest")?;
-    let unsigned: Vec<u8> = sqlx::query_scalar(
-        "SELECT unsigned FROM native_authority_records WHERE xid = $1 AND digest = $2",
-    )
-    .bind(xid.as_slice())
-    .bind(&digest)
-    .fetch_one(&mut *conn)
-    .await?;
-    let operational = decode_operational(&unsigned)?;
+    if unsigned.is_none() {
+        return Err(StoreError::Corrupt);
+    }
     Ok(Authority::Active {
         xid: *xid,
         state: bytes32(&state)?,
         head_seq: u64::try_from(row.try_get::<i64, _>("head_seq")?)
             .map_err(|_| StoreError::Corrupt)?,
-        operational,
+        operational: decoded,
     })
 }
 
@@ -1257,6 +1290,54 @@ mod tests {
             .verifying_key()
             .to_bytes();
         (pk.to_vec(), secret)
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn load_authority_runs_the_same_steps_for_four_xids(pool: PgPool) {
+        let store = NativeAuthority::new(pool.clone());
+        let control = [1u8; 32];
+        let (device_pk, _) = device();
+        let (genesis, sigs, xid) = signed(&control, 1, None, vec![op(device_pk.clone(), None)]);
+        store
+            .ingest_candidate(&genesis, &sigs, true, None)
+            .await
+            .unwrap();
+        let (next, next_sigs, _) = signed(&control, 2, Some(sha256(&genesis)), vec![op(device_pk, None)]);
+        store
+            .ingest_candidate(&next, &next_sigs, true, None)
+            .await
+            .unwrap();
+        let hosted = [4u8; 32];
+        sqlx::query("INSERT INTO authority_enrollments (xid, mode) VALUES ($1, 'hosted')")
+            .bind(hosted.as_slice())
+            .execute(&pool)
+            .await
+            .unwrap();
+        async fn steps(store: &NativeAuthority, xid: &[u8; 32]) -> u64 {
+            super::LOAD_AUTHORITY_STEPS.store(0, std::sync::atomic::Ordering::Relaxed);
+            let _ = store.authority_snapshot(xid, 10, true).await;
+            super::LOAD_AUTHORITY_STEPS.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        let unknown = steps(&store, &[8u8; 32]).await;
+        let hosted_steps = steps(&store, &hosted).await;
+        let matching = steps(&store, &xid).await;
+        let different_head = steps(&store, &xid).await;
+        assert_eq!(unknown, 4, "enrollment, head, record, decode");
+        assert_eq!(hosted_steps, unknown);
+        assert_eq!(matching, unknown);
+        assert_eq!(different_head, unknown);
+        assert!(matches!(
+            store.authority_snapshot(&[8u8; 32], 10, true).await.unwrap(),
+            Authority::Unknown
+        ));
+        assert!(matches!(
+            store.authority_snapshot(&hosted, 10, true).await.unwrap(),
+            Authority::NotNative
+        ));
+        assert!(matches!(
+            store.authority_snapshot(&xid, 10, true).await.unwrap(),
+            Authority::Active { .. }
+        ));
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
