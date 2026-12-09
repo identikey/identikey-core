@@ -47,6 +47,11 @@ Thumbs.db
 .dolt/
 *.db
 .beads-credential-key
+.beads.gate.lock
+
+# Python bytecode from local scripts and vector checks
+__pycache__/
+*.py[cod]
 
 # Intention scratch (conductor isolate, spawn stage, harness session)
 .worktrees/
