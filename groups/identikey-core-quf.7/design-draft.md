@@ -1,8 +1,8 @@
-# quf.7 architecture draft r4: native history resolution
+# quf.7 architecture draft r5: native history resolution
 
 Change `add-native-history-resolution`, capability
 `native-history-resolution`. Author: Fable (`claude-fable-5-2`).
-First draft 2026-12-05. **Revision r4, 2026-12-08.** Draft only. Nothing
+First draft 2026-12-05. **Revision r5, 2026-12-08.** Draft only. Nothing
 here is implemented or folded. The gating reader is chosen by the
 parent.
 
@@ -10,72 +10,21 @@ Every statement is marked **Decided** (this draft pins it),
 **Direction** (intended, the builder may adjust and must say so), or
 **Open** (a question for the owner, section 13).
 
-## 0. What r4 changes
+## 0. What r5 changes
 
-r4 answers the r3 send-back (`reviews/2026-12-08-r3-advise.md`). That
-review found r2's R1, R2, and R4 met and R3 and F4 unchanged. It
-required three fixes (P1, P2, P3), two corrected code facts, and three
-contradictions removed. The whole document was read from the first
-line to the last for r4, and the further changes that read produced are
-in the second table.
+r5 answers the r4 send-back (`reviews/2026-12-08-r4-advise.md`), which
+required three changes and held everything else.
 
-| Item | Change against r3 | Where |
+| Item | Change against r4 | Where |
 |---|---|---|
-| P1 | No record is sent to a host as chain unless it is in the wallet's own authority file and below every fork the wallet knows of. A record at a fork is sent only to a host whose bundle shows that sequence already occupied, so the first stored answer is `conflict` or `retained`, never `accepted`. A host that is behind the fork is brought no further than the record before it, and the set is `not-held` there. The same rule now covers the `other` records of the history file. | 7.2, 7.3, fact 14 |
-| P2 | A former host that never stored the document naming it is seeded with the part of the chain that named it and that document, which the list now keeps. After that it serves and reads back like any other. The discharge rule the review asked for is added. A wrong bundle keeps the entry. GET 404 has one meaning. | 7.5, 3.2 |
-| P3 | A host's record routes store and answer only for a XID it serves. For every other XID, the answer and the work are those of an unknown XID, and no store read happens. A host starts to serve a XID through one seed request that carries proof that the XID names the host. The wallet's push to a provider moves to a separate call that needs a live approval ticket and the approval the app already signed. | 3.2, 4.3, 4.6, 5, 7.6 |
-| Fact 5 | Says what `prepare_one` and `apply` do: which answers take the head lock and replay, and which return before it. | 1 |
-| Fact 7 | Says that `parse_sigs` runs before the digest comparison. The host's parse stage now applies the same signature-shape rule, so stage 3 is not stronger than the verifier. | 1, 5 |
-| Fact 13 | The hosted-mode refusal is before any verification inside the store. The host must verify first. | 1, 4, 5 |
-| Contradiction 1 | 7.3 no longer lets a fork record be `accepted`. It agrees with 8.3: evidence has no authority. | 7.3 |
-| Contradiction 2 | 4.3 no longer says a sign-in is unreadable while a probe exists. It lists what each route can and cannot show. | 4.3 |
-| Contradiction 3 | 404 from GET means "this host does not serve this XID" everywhere. The wallet never reads it as "empty, start at genesis". | 3.2, 7.2, 7.5, 9 |
-| Publish lock | The former list is re-read under the lock before it is rewritten. The interleaving has a named vector. | 9, 10 |
-| Evidence cap | Stated as a limit a key holder can reach, not an anonymous one. | 4.5, 14 |
-| Owner decisions | One section, each as a question with options, costs, and a recommendation. | 13 |
+| Former hosts and the fork | The two rules at the head of 7.2 now cover every POST and every seed to a former endpoint. Vector `former-host-behind-fork`. | 7.5, 10 |
+| Seed budget against sixteen entries | The budget stands and is each host's own. A seed that a host refuses for rate is carried to a later publish. The sixteen-entry test now expects that. | 5 (stage 0), 7.2, 7.5, 10 |
+| Section 6 against the seed | Section 6 no longer states an oracle rule of its own. The rule is 3.2's: a seed answers from the store only after its request-only checks and its chain verification. | 6, 3.2 (one table cell), 14 |
+| Repetition | Section 0 is this note. Sections 6 and 14 point to the section that holds each rule. F1 to F7 are one line each. The revision history is a list at the end. | 0, 6, 12, 14 |
+| Reader's position on D1 to D7 | Recorded, with the removed-key limit and its named follow-up. | 13, 14 |
+| Fact 14 | Says what a host with `classical_sound` off answers. | 1 |
 
-Found in the full read and changed:
-
-| Found | Change | Where |
-|---|---|---|
-| The read-back of 7.2 counted a host as done when it held every local record and also a rival, or a longer chain. The mark could then be written over evidence the publish had just read. | The mark needs every read-back bundle to replay `active` with a chain equal to the local chain. | 7.2, 7.4 |
-| 7.2 step 2 could send an `other` record to a host that lacked the chain record at that sequence. The host would have accepted it. This is P1 again in a second place. | Same occupied-sequence rule. | 7.2 |
-| 7.2 sent the wallet's own chain record to a host that held a different record at that sequence, as a side effect of publishing. | Publishing the history only extends a host along the local chain. A host that differs is `failed:host-differs` and the page offers the check. | 7.2 |
-| The `declared` file was created only when the document was newly stored. A crash between the document rename and the marker left a host that would never serve. | The marker is checked and created whenever the document is `stored` or `held`. | 4.3 |
-| Section 4 said a host with no base "takes publications". Under the new rule nothing can show that it is named, so it takes none. | Stated. | 4 |
-| `native_issuer_sync` was listed as a command with no passphrase that any page code could call. | Removed. The sync is called only by the approval engine, with the ticket it holds. | 7.6, 9 |
-| The harness's fourth host stood in for a provider with no approval route. The sync now needs a ticket. | The fourth process is the OP with both flags set. | 10 |
-| The header named a fixed gating reader. | It says the parent chooses. | header |
-
-What r3 changed stays as r3 wrote it, except where a row above says
-otherwise: evidence sets and the scan before votes (8.2, 8.3), the
-conflict file and what it blocks (8.4), the signing gate (8.5),
-login-ready as a disk fact (7.4), the durable former-host list (7.5),
-served only where declared (3.2, 4.3), the socket peer as the source
-(5), the removal of the development loader (4.4), and what public
-ingest requires of the provider (4.5).
-
-Four things the existing code cannot do or does not do, and what this
-draft defines instead:
-
-1. The verifier cannot observe a record on a branch past the fork: its
-   parent is not in the chain, so the answer is `unlinked`. An evidence
-   set therefore holds the shared prefix and the records at the fork,
-   and nothing later on the losing side.
-2. The history file format requires every `chain` record to observe as
-   `accepted` and every `other` record as evidence against that one
-   chain. It cannot hold evidence whose supporting chain is longer than
-   or different from the held chain. The conflict file is a new,
-   separate format (8.4).
-3. `commit_document` and `replace_device` do not check the replay
-   status today. A history restored with a rival in `other` replays
-   without error and could be signed from. The signing gate closes
-   that (8.5).
-4. r4. The verifier accepts any correctly signed record at the next
-   free sequence of an `active` chain. It cannot be told "store this
-   only as evidence". So whether a record lands as chain or as
-   evidence is decided by what the host already holds, and the wallet
-   must look before it sends (7.3).
+Sections 3, 4, 5, 7, 8, 10, and 13 are otherwise as r4 wrote them.
 
 ## 1. Inputs read
 
@@ -99,6 +48,7 @@ draft defines instead:
 | r4: `../identikey-protocol/crates/identikey-auth/src/native_state.rs` (`observe_inner`, `parse_sigs`), read again line by line | Which answer each order of records gives (fact 14) |
 | r4: `crates/identikey-keys/src/native_authority.rs` (`prepare_one`, `apply`, `ensure_native`), read again | Facts 5 and 13 |
 | r4: `crates/identikey-server/src/native_approval.rs` (`approve`, `load_ticket`, `load_attached`, `fields_match`), `../identikey-desktop/src-tauri/src/browser_approval.rs` (`post_stored`, `Session`) at `f29ab6b` | What a ticket-bound sync can check, and what the app still holds at `stale-state` (facts 15, 16) |
+| r5: `reviews/2026-12-08-r4-advise.md`; `observe_inner` read again for the former-host case | The three required changes; the `classical-unsound` note in fact 14 |
 
 Facts found in the code that shape this draft:
 
@@ -197,6 +147,14 @@ Facts added in r4:
     signed rival sent to a host that stops one short of the fork is
     `accepted` there. Nothing stored is ever removed, so a sequence
     that is occupied stays occupied.
+
+    r5. The list assumes `classical_sound` is true, which is the
+    default (section 4). With it false, a record that rests on
+    classical signatures only (a genesis, or a record whose parent has
+    no post-quantum key) is `rejected:classical-unsound` after step 3
+    and before step 4, whether or not the sequence is occupied. Such a
+    host stores it neither as chain nor as evidence, and the table of
+    7.3 does not describe that host.
 15. The provider's `approve` checks, in this order: the app secret
     against the ticket, the ticket and request states and the clock,
     the transcript decode, the fields it fixed against the stored
@@ -346,7 +304,7 @@ freshness. It is present only on a 200 result. `document` is `stored`,
 
 | Outcome | HTTP | Stored | Given for |
 |---|---|---|---|
-| `accepted`, `superseded`, `conflict`, `retained` | 200 | one record | a served XID |
+| `accepted`, `superseded`, `conflict`, `retained` | 200 | one record | a served XID. r5: on PUT, `conflict` or `retained` is also the outcome of a seed that a held record stopped (section 5), only after the bundle verified |
 | `duplicate` | 200 | nothing | a served XID |
 | `seeded` (PUT only) | 200 | the records the host lacked, the document, the marker | a bundle that proves the XID names this host |
 | `refused:not-linked` | 409 | nothing | any XID. For a XID the host does not serve it is the only POST answer that is not decided from the request alone or from host-wide load |
@@ -847,6 +805,13 @@ after stage 5.
   16 MiB for a seed and for issuer-sync.
 - 30 writes a minute for each source address, burst 10. Over: 429.
   Of those, at most 6 an hour, burst 2, may be seeds or issuer-syncs.
+  r5: every count in this section is one host's own. A wallet that
+  seeds sixteen hosts is one source at each of them, not one source
+  with one allowance. The seed allowance is not relaxed for a wallet
+  that owes a former host an update: it is charged here, before
+  anything is parsed, where that wallet and a stranger are both a
+  source address and a body. What the wallet does when a host refuses
+  a seed for rate is in 7.5.
 - 32 writes in flight for the whole host. Over: 503.
 - Reads: 120 a minute for each source, 16 in flight. A bundle is never
   cut short.
@@ -1065,29 +1030,39 @@ route and no command for it.
 
 ## 6. What the host serves and refuses
 
-**Serves.** The bundle for a native XID that declared it, with every
-record, every signature, the handoff, and all evidence. The head's document
-when it holds the bytes. Outcomes of a publish as section 3.2 lists,
-for a XID it serves.
+r5. This section is an index. Each rule is stated once, in the place
+named, and that place is right where the two differ.
 
-**Refuses or does not have.**
+| The host | Rule |
+|---|---|
+| Serves the bundle (every record, every signature, the handoff, all evidence, and the head's document when it holds the bytes) only for a XID that declared it | 3.2 (the served rule, GET), 4.3 (the marker) |
+| Gives the outcomes of a publish | 3.2 (the outcome table) |
+| States no freshness, time, or currency | 3.2 (GET, and `have` under POST) |
+| Has no pin, pinned run, or operator action over HTTP | 3.2 (the route list), section 4 |
+| Stores no record for a hosted XID | Section 4 (mode binding), fact 13 |
+| Stores no document bytes that no stored chain record commits to, or that fail projection | 4.1 |
+| Stores a record for a XID that has not named it only from issuer-sync | 3.2 (PUT), section 4, 4.6 |
+| Gives no answer that depends on what it holds for a XID to a caller who has not shown that the XID names it | 3.2 ("what a caller can learn"), 4.3 (the route table), section 5 (stage 2, and the seed's order), 4.6 |
+| Never cuts a bundle short. Over a limit it answers 429 or 503 with nothing | Section 5 (stage 0) |
 
-- Any statement of freshness, time, or currency. It has no clock in the
-  wire.
-- A pin, a pinned run, or any operator action over HTTP.
-- A record for a hosted XID. A record with no control signatures cannot
-  be stored, because only the verifier's outcomes write rows.
-- Document bytes that no stored chain record commits to (4.1), or that
-  fail projection.
-- Any user key, account, session, cookie, token, or passkey. The alone
-  mode has none to read.
-- A bundle for a XID that never declared this host (3.2, 4.3).
-- Any answer on GET, POST, or PUT that depends on what the host holds
-  for a XID it does not serve. On issuer-sync, any such answer to a
-  caller who has not passed every proof of 4.6.
-- A record, through any route, for a XID that has not named this host,
-  except from issuer-sync.
-- A partial bundle. Over a limit it answers 429 or 503 with nothing.
+**The row on store-dependent answers (r5).** r4 wrote here that the
+host refuses any GET, POST, or PUT answer that depends on what it
+holds for a XID it does not serve. For PUT that contradicted 3.2 and
+section 5, which require a seed to answer from the store once its
+request-only checks and its chain verification have passed. The rule
+is 3.2's. Checked again against the seed's order in section 5: before
+that point every PUT answer comes from stage 0 (the source and
+host-wide load) or from the request bytes and the host's own base,
+which is public. The first read of anything held for the XID is step
+1 of that order. A caller who has not sent a verified chain whose
+last document names this host learns nothing about the XID from PUT.
+
+Two rules are stated only in this section:
+
+- **Decided.** A record with no verifying control signature is never
+  stored. Only a verifier outcome writes a row (section 4).
+- **Decided.** The service serves no user key, account, session,
+  cookie, token, or passkey. The alone mode has none to read.
 
 ## 7. Desktop: publication
 
@@ -1194,8 +1169,12 @@ head's document:
    itself writes no conflict file and takes nothing from a host.
 
 A 429 or 503 is retried up to five times, waiting `Retry-After` up to
-60 s. A host that is missing, refuses, or reads back differently is
-`failed` in the receipt. The history file does not change either way.
+60 s. r5: a `Retry-After` over 60 s is not waited for and that request
+is not retried in this run. That is the usual answer to a seed over
+the host's seed allowance (section 5), so the retries of one run do
+not spend an hour's seeds. A host that is missing, refuses, or reads
+back differently is `failed` in the receipt. The history file does not
+change either way.
 
 The bytes sent are the entries of the history file as stored. A POST
 carries one. A seed carries the chain (F5).
@@ -1203,16 +1182,6 @@ carries one. A seed carries the chain (F5).
 `commit_document` and `replace_device` call `publish` after their
 history write has been renamed into place. A publish failure leaves
 that history as it is, and the identity is not login-ready (7.4).
-
-**What r3 did differently, and why it changed.** r3 read 404 as "the
-host is empty" and posted every record from genesis. On a host that
-held the chain and did not serve it, that was a stream of `duplicate`
-answers and a read-back that could never succeed (the review's third
-contradiction). r3 also posted the wallet's own record to a host that
-held a different one at that sequence, which stored it there as
-evidence as a side effect of an ordinary publish. A disagreement is now
-found by `native_check` and published as an evidence set (7.3), in one
-place and by one rule.
 
 ### 7.3 Publishing evidence (r2 R2, rewritten in r4 for P1)
 
@@ -1479,28 +1448,72 @@ chance. Sets
 that were declared and dropped again between the held head and the new
 one are not known to this wallet and are not covered.
 
-**Decided (r4, publishing to a former endpoint).** k is the sequence
-of the record before `removed_by`.
+**Decided (r4, r5: publishing to a former endpoint).** The two rules
+at the head of 7.2 hold for a former endpoint in the same words as for
+a declared host, with the same F. A record is sent as chain only when
+it is a chain record of the wallet's own `native-history.ikh` and its
+sequence is below F. No seed is sent while F is bounded. Every other
+record goes only to a sequence the host's bundle shows occupied. There
+is no separate rule for former hosts, and nothing below widens these.
+
+k is the sequence of the record before `removed_by`.
 
 1. GET the bundle.
-   - 200: the host serves the XID. Go on as 7.2 step 1 does for a
-     served host: POST the local chain records it lacks, in order,
-     with the current document on the head.
-   - 404: the host does not serve the XID. It never stored a document
-     that named it: it was down when that document was published, or
-     it lost its directory. Send a seed of local chain records 1 to k
-     with the entry's `document`. That document names this endpoint,
-     so the host can check it (3.2). On `seeded`, POST records k + 1
-     to the head as above. An entry with no `document` cannot be
-     seeded and is `failed:no-document`.
-2. Evidence sets by 7.3, when a conflict file exists.
+   - 200: the host serves the XID. Every 200 case of 7.2 step 1
+     applies as written there. A chain that is a prefix of the local
+     chain or equal to it: POST each local chain record the host lacks
+     and whose sequence is below F, in order, with the current
+     document on the head record when the head record is below F and
+     the host's document differs. A longer chain, or a chain that
+     differs: nothing is sent.
+   - 404, F unbounded: the host does not serve the XID. It never
+     stored a document that named it: it was down when that document
+     was published, or it lost its directory. Send a seed of local
+     chain records 1 to k with the entry's `document`. That document
+     names this endpoint, so the host can check it (3.2). On `seeded`,
+     POST records k + 1 to the head as above. An entry with no
+     `document` cannot be seeded and is `failed:no-document`.
+   - 404, F bounded: no PUT is sent, whatever k is. The entry is
+     `failed:not-served`.
+2. The history file's `other` records by 7.2 step 2, and the evidence
+   sets by 7.3 when a conflict file exists.
 3. GET the bundle and compare as 7.2 step 3.
 
-The r3 text had no step for a 404, and its failing case was exactly
-that host: nothing it could be sent would make it serve, so the
-read-back could never succeed. After the seed the host is an ordinary
-former host. It serves the whole chain to a reader restored at the old
-head, which is the reason the entry exists.
+**Why (r5, the r4 review's case).** r4 sent a former host every local
+chain record it lacked, and on a 404 a seed of records 1 to k. With
+`a` at sequence 5 in the history file and `b` at 5 in the conflict
+file, a former host at records 1 to 4 answered `accepted` to `a`
+(fact 14, step 7), and an empty one took a seed through the fork.
+Either ended `active` on one of two records the wallet knew to be in
+conflict. Test `former-host-behind-fork` below pins the outcome now:
+nothing at or past F is sent, and the entry stays.
+
+A conflict file is not removed in this node (D3), so a wallet that
+has one seeds no former host again. The identity already signs
+nothing (8.4), and each entry still names what was not delivered.
+
+**Decided (r5, former endpoints and the seed allowance).** A host
+allows a source six seeds an hour, burst two (section 5, stage 0). The
+list holds sixteen entries. Both numbers stand.
+
+- The allowance is each host's own, so sixteen entries at sixteen
+  hosts are one seed at each. A wallet meets the limit where entries
+  share a count: a run repeated inside the hour, or a source address
+  shared with others.
+- One publish sends at most one seed for each former entry. The wallet
+  keeps no count of its own.
+- A seed answered 429 with `Retry-After` over 60 s is not retried in
+  that run (7.2). The entry is `failed:refused:rate`, stays in the list by the
+  rule below, and the publish goes on to the next entry. The next
+  `publish` or `native_publish` sends that seed again.
+- Former endpoints are tried after every declared host, and no answer
+  from one changes the mark (7.4).
+- While the list is full, a change that would drop another host stops
+  with `former-hosts-full` until an entry reads back.
+
+After the seed the host is an ordinary former host. It serves the
+whole chain to a reader restored at the old head, which is the reason
+the entry exists.
 
 **Decided (when an entry leaves).** Three ways and no other:
 
@@ -1556,9 +1569,10 @@ sign-in. Freshness for the change itself still comes only from the set
 that was declared before it. A new host is not a vote for that step.
 The list is read for publication targets and for nothing else.
 
-A former host receives the wallet's whole current chain and current
-document, not only the record that removed it. A reader that asks it
-then follows straight to the current set.
+When the wallet knows of no fork, a former host receives the wallet's
+whole current chain and current document, not only the record that
+removed it. A reader that asks it then follows straight to the
+current set.
 
 Tests:
 
@@ -1584,9 +1598,27 @@ Tests:
 - r4, a wrong bundle: a former host that answers the head POST with
   `accepted` and then serves a bundle with one record's signature
   bytes changed. The entry stays and the receipt says `failed`;
-- r4, sixteen entries for hosts that come back empty: one publish
-  seeds them all and the list is empty, so the next removal is not
-  `former-hosts-full`.
+- r4, revised in r5, sixteen entries and the seed allowance: sixteen
+  entries for hosts that come back empty. Ten of those hosts have no
+  seed allowance left for the wallet's source and answer the seed 429
+  with a `Retry-After` of minutes. One publish seeds the other six,
+  reads them back, and removes their entries. The ten are
+  `failed:refused:rate`, their entries are byte-equal in the file, and each
+  got one PUT and no retry. The declared hosts are `done` and `exact`
+  and the mark is written in the same run. With the allowance back, a
+  second publish seeds the ten and the list is empty. A change that
+  drops a host is refused `former-hosts-full` before the first
+  publish and goes through after it;
+- r5, `former-host-behind-fork` (the r4 review's case). The history
+  file holds records 1 to 5 with `a` at 5. The conflict file holds one
+  set with `b` at 5. Three former entries. C serves records 1 to 4 and
+  is `active`. D answers 404. E serves records 1 to 3. After
+  `native_publish`: C's request log holds GETs only, its bundle is
+  byte-equal to before, and its status is `active` at 4. D received no
+  PUT and is `failed:not-served`. E received one POST, record 4, and
+  is `active` at 4. No host received `a` or `b`. The set is
+  `not-held:host-behind` at C and at E. All three entries are still
+  in the file.
 
 ### 7.6 The provider says `stale-state` (r3, quf.8; rewritten in r4 for P3)
 
@@ -1880,9 +1912,9 @@ under the directory lock:
    the error.
 
 Rule 2 is new. `replay` today accepts a history whose `other` holds a
-rival, and `commit_document` would sign on top of it (fact 8,
-change 3 of section 0). A wallet restored from a bundle that already
-carried evidence must not sign.
+rival, and `commit_document` would sign on top of it (fact 8). A
+wallet restored from a bundle that already carried evidence must not
+sign.
 
 ### 8.6 After the port returns
 
@@ -2112,7 +2144,8 @@ Journey runs, each named for the evidence line it gives:
 | Changed commitment, document withheld | `document-missing`; history file bytes unchanged |
 | Resolver-set change | Fresh read of the current set, record signed, published to old and new hosts; a reader restored at the old head follows to the new set and gets its two votes there. The removed host still serves the identity |
 | Former host down across two restarts | The first four tests of 7.5 |
-| Former host that never stored the document (r4, P2) | The last four tests of 7.5: seeded and read back; `delivered`; a wrong bundle stays; sixteen entries clear |
+| Former host that never stored the document (r4, P2) | The four tests of 7.5 marked r4: seeded and read back; `delivered`; a wrong bundle stays; sixteen entries clear over two publishes, with the mark written in the first |
+| `former-host-behind-fork` (r5, the vector the r4 review asked for) | The test of that name in 7.5. With a conflict file at sequence 5: a former host at the prefix gets no PUT and no POST and stays `active` at 4; a former host that answers 404 gets no PUT; a former host at 3 gets record 4 only |
 | `publish-overlap` (r4) | Two publishes of one key, held apart by a test hook between read-back and lock. Each confirms a different former entry. The list on disk ends empty, and no entry comes back |
 | Provider behind | A sign-in at the OP for an identity it has never seen: `approve` answers `stale-state`, `issuer_sync` answers `synced`, the same approval sent again is `approved`. The wallet directory is byte-equal before and after. No GET is sent to the provider. The provider's document directory has nothing for the XID and its GET for the XID is 404 |
 | Provider ahead, diverged, frozen, same head | The OP prepared each way. `not-synced` for the first three, with byte-equal bodies, and nothing new in the OP's store. `synced` for the same head, with nothing written. After `not-synced` the wallet runs `native_check` and takes nothing from the provider |
@@ -2223,114 +2256,36 @@ them.
 
 ## 12. Forks settled in earlier rounds
 
-F1 to F7 were put to the parent in r1 and r2 and are not reopened.
-They are kept so the reasons stay with the contract. The questions
-that are still the owner's are in section 13.
+F1 to F7 were put to the parent in r1 and r2 and are closed. Each is
+one line here, with the section that holds the rule. The options that
+were not taken, and the reasons, are in the r4 text of this file
+(commit `88f5634`, section 12) and in `reviews/`.
 
-### F1. How a reader knows which host replied
+| Fork | Settled as | The rule is in |
+|---|---|---|
+| F1. How a reader knows which host replied | TLS with web roots to the declared DNS name. No host key and no signed reply | 8.1. Its limit is in section 14 |
+| F2. What a declared endpoint is | An `https` base URI in `resolution_methods` | 3.1 |
+| F3. The cheap check in front of `ingest_candidate` | A trial against a cached verified state, outside the lock | Section 5, stage 4 |
+| F4. Where the host keeps document bytes | Digest-named files under the data directory. The table and its migration stay blocked until the parent widens the write-set | 4.1 |
+| F5. What one publish request carries | One signed record and optionally its document. The seed is the one request that carries a chain | 3.2 (POST, PUT) |
+| F6. TLS for the alone mode | Optional built-in TLS | 4.2 |
+| F7. How conflict evidence reaches the wallet's file | `Conflict { sets }` on the port error, checked by the wallet and kept in the conflict file | 8.3, 8.4 |
 
-- **Option 1 (recommended).** TLS with web roots to the declared DNS
-  name. No new signature format. The limit: whoever controls a declared
-  name's DNS or can get a certificate for it can stand in for that
-  host. They can withhold or serve an older valid chain. They cannot
-  forge. If one party can do that for two declared names, a wallet
-  restored from an old backup could be given a stale head as fresh.
-  That is the same party operating both hosts, which the independence
-  statement already rules out.
-- **Option 2.** A host key in the document, and replies signed over a
-  reader nonce and the checkpoint. It removes the dependence on web
-  roots and DNS. It is a new signing domain and a new key to manage for
-  every operator, and it needs its own protocol review before any
-  record declares it.
-- **Option 3.** Both. Only worth it after option 2 has been reviewed.
-
-### F2. What a declared endpoint is in the document
-
-- **Option 1 (recommended).** An `https` base URI in
-  `resolution_methods`, by the rules of 3.1. It is ADR-007 decision 1
-  as written, and `bc-xid` already carries it.
-- **Option 2.** A `bc-xid` service entry for each host. It can carry a
-  name and key references. Nothing here needs them unless F1 option 2
-  is taken, and it departs from ADR-007's wording.
-- **Option 3.** A dedicated URI scheme. A reader that knows only
-  `bc-xid` could no longer tell what to do with the entry.
-
-### F3. The cheap check in front of `ingest_candidate`
-
-- **Option 1 (recommended).** The trial against a cached verified state
-  (section 5, stage 3). It uses only the shared verifier and the
-  store's existing read functions. No new store API and no new
-  cryptography. It costs memory and one more code path whose errors are
-  refusals only.
-- **Option 2.** The same trial with no cache: a full replay outside the
-  lock for every candidate. Simpler. A keyless sender then costs a full
-  replay for each request, so the worker bound becomes the only thing
-  between a long-chain XID and a busy host.
-- **Option 3.** A new store function that ingests only when the caller's
-  expected head still holds, with the trial done by the caller. It
-  removes the second replay for good candidates. It moves acceptance
-  partly out of the store's own replay, which quf.6's review did not
-  cover.
-- **Option 4.** The protocol constructor that restores `NativeState`
-  without verifying again (store design, fork 2). It removes the cost
-  at the root, trusts the database for acceptance, and is a protocol
-  change outside this packet.
-
-### F4. Where the host keeps document bytes
-
-- **Option 1.** The table. One store and one durability rule. It needs
-  a migration outside the packet. **Blocked** until the parent widens
-  the write-set. This review cycle does not implement it.
-- **Option 2 (the contract for this node).** Digest-named files under
-  the data directory, section 4.1. In packet. The durability, crash,
-  concurrency, and backup rules are in that section.
-- **Option 3.** The host serves no document and readers get it from the
-  wallet's own copy. Not recommended: a restored wallet that meets a
-  changed commitment could never go on.
-
-### F5. What one publish request carries
-
-- **Option 1 (recommended).** One signed record, and optionally its
-  document. One request is at most one unit of expensive work, and the
-  body cap is the verifier's own record size. r4 keeps this for every
-  write to a XID a host serves, and adds one exception: the seed
-  (3.2), a whole chain in one request. It is needed because a host can
-  be shown that an identity names it only by a chain that reaches the
-  document that says so, and until it is shown that, it must not
-  answer about the XID record by record (P3). The seed is not option
-  2: it is used once for a host, it is refused before any signature
-  work unless its document names the host, and it reports no partial
-  result.
-- **Option 2.** The whole history file in one `PUT`. It matches "the
-  exact history bytes" most literally. The host must parse megabytes
-  from a stranger, decide how many new records to admit, and report a
-  partial result. A long history is sent in full every time.
-
-### F6. TLS for the alone mode
-
-- **Option 1 (recommended).** Optional built-in TLS. One binary and
-  Postgres make a host, and the harness needs nothing else installed.
-  It adds a TLS listener dependency to the server crate.
-- **Option 2.** HTTP only, behind the operator's terminator. Fewer
-  dependencies. The harness then needs a terminator on the machine, and
-  an operator has one more part to run.
-
-### F7. How conflict evidence reaches the wallet's file
-
-- **Option 1 (the contract).** `Conflict { sets }` on the port error
-  (8.3). The wallet checks every set from `NativeState::new()` and
-  stores the valid ones in `native-history-conflict.ikh` (8.4). The
-  authority history is not extended onto either branch. Signing,
-  login-ready, and browser approval stop while the file exists.
-- **Option 2.** The port calls a new `record_rival` function itself.
-  The trait stays as it is, and a network type gains a way to write the
-  history file.
+F8, F9, and F10 became D1, D2, and D5.
 
 ## 13. Owner decisions
 
 Each is a question for the owner. The contract above is written for
 the recommended answer, and each entry says what changes under the
 other.
+
+**The reader's position (r5 note; D1 to D7 below are as r4 wrote
+them).** The r4 review (`reviews/2026-12-08-r4-advise.md`) found each
+question stated fairly and agrees with option 1 of every one, D1 to
+D7. It did not settle them. They are still the owner's. On D4 it also
+agrees that the removed-key case is recorded as a limit of this bead
+and is not forced into it, and it names the smallest fix. That limit
+and that fix are the first entry of section 14.
 
 ### D1 (F8). After `stale-state` and a sync, does the app finish the same sign-in, or does the person start again?
 
@@ -2557,62 +2512,78 @@ Two changes fall in that file, which another lane holds:
 
 ## 14. Limits that remain
 
-- At two declared hosts, either operator can refuse every consequential
-  read until the person changes the set, and changing the set needs
-  that same read (quf.3, R1). A declared host that stays down also
-  keeps a new record from being confirmed, so the person cannot begin
-  a sign-in until the set is changed (D2).
-- First contact sees one branch. Setup's check covers only the hosts
-  the person names, and only what those hosts serve.
-- A provider has no freshness read. A device key the identity has
-  removed can still sign in at a provider that holds the older head,
-  and through issuer-sync can bring a provider that holds less up to
-  that head (7.6, D4).
-- A caller with the current head digest can still learn from the
-  approval route, not from any history route, that a provider holds an
-  identity (4.3, D4 note 2).
-- The cache and the budgets live in one process's memory, and so does
-  the set of tickets that have used their sync.
-- A long ML-DSA-87 chain cannot be seeded in useful time, a chain over
-  1,024 records or 16 MiB cannot be seeded or synced at all, and each
-  append to a long chain blocks lookups for the length of one replay.
-- TLS names are the only host identity (F1).
-- The mark says the declared hosts held these bytes when they were
-  read back. A host that lost them later is found by the next
-  `native_publish`, or by a reader.
-- An evidence set holds the records at a fork and nothing later on the
-  losing side, because the verifier cannot check those (8.3).
-- An evidence set cannot be delivered to every host in every state
-  (7.3). In particular a host behind the fork is never brought to it,
-  so a wallet restored from backup that reads only such hosts sees an
-  `active` chain that stops before the fork. It is not shown either branch as current. The
-  receipt says what was not delivered. Nothing is gated on it.
-- The wallet's rule against a rival being `accepted` rests on what the
-  host's bundle showed a moment before. A host restored from an older
-  backup between that GET and the POST could accept it. The publisher
-  detects the answer, stops, and reports the host (7.3 step 4). It
-  cannot undo it. The verifier has no "store only as evidence" (fact
-  14), and a host-side check would need a store function this packet
-  does not have.
-- An identity with a conflict file has no way forward in this node
-  (D3).
-- A former host that never comes back, or that answers and keeps
-  refusing, stays on the list. The list holds 16; a seventeenth
-  removal is refused until an entry leaves. A former host that comes
-  back empty no longer stays: it is seeded (7.5). There is no command
-  to drop an entry by hand.
-- Former hosts of sets that came and went between two freshness reads
-  are not known to this wallet (7.5).
-- A holder of a past control key can fill a XID's evidence cap on a
-  host (D6).
-- A seed that the same identity's document justifies makes a host
-  serve everything it holds for that XID, including records it got
-  another way (4.3).
-- Answers are not constant time (4.3).
-- Per-source limits are per socket peer. Behind a proxy they are limits
-  on the whole host until core has a trusted-proxy setting (section 5).
-- A published history cannot be withdrawn.
-- The harness is one operator on one machine.
+r5. A limit that a numbered section states is one line here, with the
+place, and that place is right where the two differ.
+
+**A removed device key can bring an empty provider up to an old head
+(named limit, accepted for this bead).** The case is in 7.6 ("What
+this does not fix") and 4.6 step 7, and the test
+`sync-removed-key-empty-provider` (section 10) keeps it on record.
+Accepting it waives, for provider placement only, the packet's
+sentence that an old backup cannot authorize a write from a stale
+tip. The r4 review agrees that it is a limit of this bead and not a
+change to it. D4 is still the owner's.
+
+*Follow-up, named and not built here.* The smallest fix is the
+review's, D4 option 6 narrowed: before `synced` makes a head one that
+`approve` will accept, the provider fetches the hosts named by that
+head's document and requires an `active` served head equal to `ast`
+from two of them. Those hosts learn the provider and the time, not
+the person's address. The provider would then need the head's
+document, which issuer-sync does not send today (4.6), and it gains
+an outbound fetch (D4 option 6). It belongs with quf.8. This draft
+opens no bead for it.
+
+| Limit | Stated in |
+|---|---|
+| At two declared hosts either operator can refuse every consequential read, and changing the set needs that same read. A declared host that stays down also blocks sign-in | 8.2 step 4, 7.5 (the add, step 1), D2, quf.3 R1 |
+| First contact sees one branch: only the hosts the person names, and only what they serve | Section 9 (setup, step 4) |
+| A caller with the current head digest can learn from the approval route, not from a history route, that a provider holds an identity | 4.3, D4 note 2 |
+| The cache, the budgets, and the set of tickets that have used their sync live in one process's memory | Section 5, 4.6 step 4 |
+| A long ML-DSA-87 chain cannot be seeded in useful time; over 1,024 records or 16 MiB it cannot be seeded or synced at all; each append to a long chain blocks lookups for one replay | Section 5 (residual cost) |
+| The mark says what the declared hosts held when they were read back, not what they hold now | 7.4 |
+| An evidence set holds the records at a fork and nothing later on the losing side | 8.3 |
+| An evidence set cannot be delivered to every host in every state. Nothing is gated on it | 7.3 ("What cannot be delivered") |
+| An identity with a conflict file has no way forward in this node | 8.4, D3 |
+| A former host that never comes back, or keeps refusing, stays on the list. The list holds sixteen | 7.5 |
+| r5. A wallet with a conflict file seeds no former host again, and a former host behind the fork is never brought to it | 7.5 |
+| r5. A former-host seed over a host's allowance waits for a later publish | 7.5, section 5 (stage 0) |
+| Former hosts of sets that came and went between two freshness reads are not known to this wallet | 7.5 (Direction) |
+| A holder of a past control key can fill a XID's evidence cap on a host | Section 5, D6 |
+| A seed that the identity's own document justifies makes a host serve everything it holds for that XID, including records it got another way | 4.3 ("What is still visible") |
+| Answers are not constant time | 4.3 |
+| Per-source limits are per socket peer. Behind a proxy they are limits on the whole host | Section 5 (source address) |
+| A published history cannot be withdrawn | 4.5 |
+| The harness is one operator on one machine | Section 10 |
+
+Stated only here:
+
+- **TLS names are the only host identity (F1).** Whoever controls a
+  declared name's DNS, or can get a certificate for it, can stand in
+  for that host. They can withhold, or serve an older valid chain.
+  They cannot forge. If one party can do that for two declared names,
+  a wallet restored from an old backup could be given a stale head as
+  fresh. That is the same party operating both hosts, which the
+  independence statement (3.1, quf.9) already rules out. (Moved in r5
+  from the F1 entry of section 12.)
+- A host behind a fork is never brought to it (7.3), so a wallet
+  restored from backup that reads only such hosts sees an `active`
+  chain that stops before the fork. It is not shown either branch as
+  current.
+- The wallet's rule against a rival being `accepted` rests on what
+  the host's bundle showed a moment before. A host restored from an
+  older backup between that GET and the POST could accept it. The
+  publisher detects the answer, stops, and reports the host (7.3
+  step 4). It cannot undo it. The verifier has no "store only as
+  evidence" (fact 14), and a host-side check would need a store
+  function this packet does not have.
+- There is no command to drop a former-host entry by hand.
+- r5. After a seed's chain has verified, its answer can show more
+  than 4.3 lists: `conflict` or `retained` shows that the host held a
+  different record for that XID, `refused:authority-mode-hosted`
+  shows a hosted XID (3.2), and a new-XID refusal shows that it held
+  nothing. All of these come after the proof of 3.2, to a caller who
+  sent a verified chain whose last document names the host.
 
 ## Evidence this node owes
 
@@ -2628,7 +2599,9 @@ Two changes fall in that file, which another lane holds:
 | The mark is not written over evidence | Journey: publish reads a rival. |
 | Document repair after a duplicate | Cut after record commit, retry the same POST, document reads back. |
 | Relocation publish after restart | The first four tests of 7.5: crash before and after the history rename, old host down across two restarts, the entry leaves only on read-back. |
-| A former host that never stored the document (r3 review P2) | The last four tests of 7.5. Journey `publish-overlap`. |
+| A former host that never stored the document (r3 review P2) | The four tests of 7.5 marked r4. Journey `publish-overlap`. |
+| Publication to a former host moves no host onto a fork (r4 review) | Journey `former-host-behind-fork`. |
+| Former-host seeds over a host's allowance are carried, not lost (r4 review) | The sixteen-entry test of 7.5. |
 | Stale-backup restore | Journey: stale-backup restore |
 | Backup offered as a host | Journey: backup offered as a host |
 | Resolver-set change | Journey: resolver-set change |
@@ -2636,3 +2609,13 @@ Two changes fall in that file, which another lane holds:
 | Bounded expensive work before ingest | Server admission tests; release replay figures |
 | Routes are not an oracle (r3 review P3) | Server tests: not-served equals unknown, the seed, the marker, issuer-sync, logs, source address. The not-served vector set. |
 | Provider can be brought up to date | Journeys: provider behind; ahead, diverged, frozen, same head; sync not sent. Server test: synced, then approved |
+
+## Revision history
+
+The reviews hold the detail.
+
+| Revision | Answers | Commit |
+|---|---|---|
+| r1 to r3 | `reviews/2026-12-03-r1-advise.md`, `reviews/2026-12-03-r2-advise.md` | `c1ce74e`, `a567e0d` |
+| r4 | `reviews/2026-12-08-r3-advise.md`. Its section 0 lists every change | `88f5634` |
+| r5 | `reviews/2026-12-08-r4-advise.md`. Section 0 above | this commit |
