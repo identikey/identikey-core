@@ -104,8 +104,9 @@ pub fn passkey_login(ceremony_json: &str, used_here: &[String], native_app: bool
              <p><a id=\"password-link\" href=\"/authorize/password\">Sign in with password</a></p>\
              <script>document.getElementById('password-link').search = location.search;</script>",
             if native_app {
-                "<p><a id=\"native-app\" href=\"/native-approval/park\">Sign in with the IdentiKey app</a></p>\
-                 <script>document.getElementById('native-app').search = location.search;</script>"
+                "<form id=\"native-app\" method=\"post\" action=\"/native-approval/park\">\
+                 <button type=\"submit\">Sign in with the IdentiKey app</button></form>\
+                 <script>document.getElementById('native-app').action = '/native-approval/park' + location.search;</script>"
             } else {
                 ""
             }
