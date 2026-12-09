@@ -1794,7 +1794,77 @@ mod tests {
         assert!(!denied.permits("ed25519", &device_pk, "auth", 10));
         assert!(matches!(denied, Authority::Active { head_seq: 2, .. }));
         after.commit().await.unwrap();
+    }
 
+    /// H5: the caller sets a transaction-local lock_timeout. The lookup lock
+    /// orders against a head advance, and a waiter that times out is Busy.
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn caller_lock_timeout_is_retryable_busy(pool: PgPool) {
+        let (device_pk, _) = device();
+        let (genesis, genesis_sigs, xid) =
+            signed(&[31u8; 32], 1, None, vec![op(device_pk, None)]);
+        let store = NativeAuthority::new(pool.clone());
+        store
+            .ingest_candidate(&genesis, &genesis_sigs, true, None)
+            .await
+            .unwrap();
+
+        let (holder, hold_pid) = ingest_participant(&pool).await;
+        let mut hold = holder.pool.begin().await.unwrap();
+        NativeAuthority::authority_for_update(&mut hold, &xid, 10, true)
+            .await
+            .unwrap();
+
+        let prev = sha256(&genesis);
+        let (advance, advance_sigs, _) = signed(&[31u8; 32], 2, Some(prev), vec![]);
+        let (advancer, advance_pid) = ingest_participant(&pool).await;
+        let advancing = tokio::spawn(async move {
+            advancer
+                .ingest_candidate(&advance, &advance_sigs, true, None)
+                .await
+        });
+        wait_for_blocker(&pool, advance_pid, hold_pid).await;
+
+        let (waiter, _) = ingest_participant(&pool).await;
+        let mut waiting = waiter.pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('lock_timeout', '200ms', true)")
+            .execute(&mut *waiting)
+            .await
+            .unwrap();
+        let timed_out = NativeAuthority::authority_for_update(&mut waiting, &xid, 10, true).await;
+        assert!(
+            matches!(timed_out, Err(StoreError::Busy)),
+            "caller lock_timeout must surface as Busy, got {timed_out:?}"
+        );
+        drop(waiting);
+
+        let seq: i64 =
+            sqlx::query_scalar("SELECT head_seq FROM native_authority_heads WHERE xid = $1")
+                .bind(xid.as_slice())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(seq, 1, "the blocked advance has not committed");
+
+        hold.commit().await.unwrap();
+        let advanced = advancing.await.unwrap().unwrap();
+        assert!(matches!(advanced.outcome, Outcome::Accepted));
+
+        let mut retry = waiter.pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('lock_timeout', '200ms', true)")
+            .execute(&mut *retry)
+            .await
+            .unwrap();
+        let again = NativeAuthority::authority_for_update(&mut retry, &xid, 10, true)
+            .await
+            .unwrap();
+        assert!(matches!(again, Authority::Active { head_seq: 2, .. }));
+        retry.commit().await.unwrap();
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn fresh_transaction_lock_privilege_narrows(pool: PgPool) {
+        let store = NativeAuthority::new(pool.clone());
         let (priv_pk, _) = device();
         let (gp, gps, xidp) = signed(
             &[24u8; 32],
