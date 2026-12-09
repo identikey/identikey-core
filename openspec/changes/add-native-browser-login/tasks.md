@@ -29,12 +29,12 @@
       `prune_clock_and_grace_windows` (60s, 4,200s, 24h) and
       `parked_requests_are_capped_per_source`.
 - [x] R5 and R6, core `8492279`. Expiry after attach follows the
-      request `exp`; the attach window is 120s and creation + 600s.
-      `approval_window_follows_the_request_after_attach` sets
-      `now_override` at each state. The redirect is built with
-      `url::Url` and `append_pair`. `redirect_uses_the_url_builder`
-      uses reserved characters in `state` and a redirect that already
-      has a query.
+      request `exp`. The attach window is 300s, capped at request
+      creation + 600s, measured from the request and not the ticket.
+      `attach_window_is_five_minutes_capped_at_ten`. The redirect is
+      built with `url::Url` and `append_pair`.
+      `redirect_uses_the_url_builder` uses reserved characters in
+      `state` and a redirect that already has a query.
 - [x] R15. The six browser calls require `Sec-Fetch-Site: same-origin`
       or an `Origin` equal to the issuer. Neither header is
       `403 cross-site`. Parked and attach pages send CSP,
@@ -67,6 +67,43 @@
       `text_limits_apply_on_park`. Real listener
       `mint_through_a_real_listener`. Walk of the parked and attach
       pages `parked_pages_are_walked_and_headers_are_set`.
+- [x] Send-back oracles. A completed `req` after the bind cookie is
+      replaced does not cancel the next ticket
+      (`stale_req_after_cookie_replacement_does_not_cancel_the_new_ticket`).
+      A `created` request past its own `exp` does not attach
+      (`created_request_past_its_exp_does_not_attach`). The attach page
+      polls status and completes a first-party sign-in
+      (`attach_page_finishes_a_first_party_sign_in`). The parked cap
+      ignores expired `created` rows and a limiter store error is 503
+      (`parked_requests_are_capped_per_source`). `busy`, `not-attached`,
+      and a resend do not spend the eight
+      (`uncounted_approve_answers_leave_the_cap`). A second identical
+      approve of an approved request is 200
+      (`concurrent_identical_approve_stays_approved`). The attach page
+      shows the claimed xid and OIDC client through `textContent`
+      before the click
+      (`attach_page_shows_the_claimed_identity_before_the_click`).
+      Two claims, one `claimed`
+      (`concurrent_claims_exactly_one_is_claimed`). The bind cookie
+      refreshes on create, park, and claim
+      (`binding_cookie_refreshes_on_create_park_and_claim`). The
+      recheck is installed with the flag off and a refresh is refused
+      after the key is removed
+      (`recheck_refuses_refresh_when_the_flag_is_off`). Conflict and
+      superseded heads are `stale-state`
+      (`stale_state_for_conflict_and_superseded_over_http`). BIND-3
+      uses a Challenge-domain signature
+      (`bind3_approval_and_challenge_are_not_interchangeable`). An
+      unregistered client parks nothing
+      (`unregistered_client_park_stores_nothing`). BIND-1 reads both
+      row states after each mismatch (`bind1_third_mismatch_cancels`).
+      An expired claim writes `expired`
+      (`claim_of_an_expired_ticket_expires_the_row`). A non-base64url
+      bearer is `malformed`, and cancel of a completed request is
+      `terminal`
+      (`non_base64url_bearer_is_malformed_and_cancel_is_not_a_raw_state`).
+      The noscript sentence is in
+      `parked_pages_are_walked_and_headers_are_set`.
 - [ ] Desktop oracles RELAY-2, the desktop half of RELAY-1 and RELAY-5,
       and the desktop half of BIND-3. Those live in `identikey-desktop`.
 - [ ] Public history publish (`quf.7`). Until then, history for a local

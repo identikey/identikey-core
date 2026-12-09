@@ -4,7 +4,10 @@
 //! exactly `1`. Unset is 404 for the whole path. Any other value fails boot.
 //!
 //! Lock order, in every handler that locks both rows: the ticket row, then
-//! the request row. A deadlock (`40P01`) is `503 busy`. Postgres
+//! the request row. `approve` and `deny` lock the ticket, then the request.
+//! `attach` does the same. `claim` locks only the ticket. `cancel` and
+//! `complete` lock the ticket when the request holds one, then the request.
+//! `status` takes no row lock. A deadlock (`40P01`) is `503 busy`. Postgres
 //! `55P03` is the same answer.
 
 use std::sync::Arc;
@@ -594,13 +597,17 @@ async fn read_ticket(
     // attached, the window is that request's `exp`.
     if !matches!(state.as_str(), "cancelled" | "expired" | "used" | "attached") && (exp as u64) < now
     {
-        let _ = sqlx::query(
+        if sqlx::query(
             "UPDATE native_approval_tickets SET state = 'expired' WHERE tkt = $1 AND state = $2",
         )
         .bind(&tkt)
         .bind(&state)
         .execute(svc.store.pool())
-        .await;
+        .await
+        .is_err()
+        {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
         state = "expired".into();
     }
     let row: Option<(String, String, Vec<u8>, Vec<u8>, Vec<u8>, Option<i64>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>)> = sqlx::query_as(
@@ -621,19 +628,27 @@ async fn read_ticket(
     if matches!(request_state.as_str(), "attached" | "approved")
         && request_exp.unwrap_or(exp) < now as i64
     {
-        let _ = sqlx::query(
+        if sqlx::query(
             "UPDATE native_approval_requests SET state = 'expired' WHERE req = $1 AND state = $2",
         )
         .bind(&req)
         .bind(&request_state)
         .execute(svc.store.pool())
-        .await;
-        let _ = sqlx::query(
+        .await
+        .is_err()
+        {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        if sqlx::query(
             "UPDATE native_approval_tickets SET state = 'expired' WHERE tkt = $1 AND state = 'attached'",
         )
         .bind(&tkt)
         .execute(svc.store.pool())
-        .await;
+        .await
+        .is_err()
+        {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
         request_state = "expired".into();
         state = "expired".into();
     }
@@ -1807,6 +1822,7 @@ struct AttachBody {
 }
 
 /// Which attach binding failed. A wrong secret does not cancel the ticket.
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 enum AttachFailure {
     Secret,
@@ -1814,6 +1830,7 @@ enum AttachFailure {
     RequestBind,
 }
 
+#[cfg(test)]
 fn classify_attach(
     attach_secret: &[u8],
     stored_secret_hash: &[u8],
@@ -2409,13 +2426,17 @@ async fn complete(
     match svc.provider.issue_code_with_provenance(&pending, xid, Some(id)) {
         Ok(code) => {
             let hash = sha256(code.as_bytes());
-            let _ = sqlx::query(
+            if sqlx::query(
                 "INSERT INTO native_approval_issued (code_hash, provenance_id) VALUES ($1, $2)",
             )
             .bind(hash.as_slice())
             .bind(id)
             .execute(svc.store.pool())
-            .await;
+            .await
+            .is_err()
+            {
+                return json_err(StatusCode::CONFLICT, "start-again");
+            }
             let Ok(url) = approval_redirect(&pending.redirect_uri, &code, pending.state.as_deref()) else {
                 return json_err(StatusCode::CONFLICT, "start-again");
             };

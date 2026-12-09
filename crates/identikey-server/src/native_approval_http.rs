@@ -17,6 +17,7 @@ use dcbor::{CBOR, Map};
 use identikey_auth::browser_approval::{
     sign_approval, ApprovalPublicKey, ApprovalTranscript, ApprovalUse, OidcFields,
 };
+use identikey_auth::{signing_payload, Challenge};
 use identikey_auth::key::ClassicalPublicKey;
 use identikey_auth::native_state::{xid_for_ed25519, RawSig, NATIVE_DOMAIN};
 use identikey_auth::ClassicalAlg;
@@ -866,6 +867,16 @@ async fn attach_window_is_five_minutes_capped_at_ten(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(late_exp, (t0 + 600) as i64);
+    let ticket_exp: i64 = sqlx::query_scalar(
+        "SELECT exp FROM native_approval_tickets WHERE state = 'attached' ORDER BY exp DESC LIMIT 1",
+    )
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    // The ticket was minted at t0+500, so a cap measured from the ticket
+    // would be t0+1100. The stored request cap is creation + 600.
+    assert!(ticket_exp > late_exp);
+    assert_eq!(ticket_exp, (t0 + 500 + 120) as i64);
 }
 
 #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
@@ -1533,10 +1544,26 @@ async fn bind1_third_mismatch_cancels(pool: PgPool) {
     let view = ticket_json(&world, &ticket).await;
     let mut transcript = transcript_from(&view, world.xid, world.head, world.device, None);
     transcript.request_id = [9u8; 16];
-    for expected in ["mismatch", "mismatch", "cancelled"] {
+    for (i, expected) in ["mismatch", "mismatch", "cancelled"].into_iter().enumerate() {
         let (status, json) = approve(&world, &ticket, &transcript).await;
         assert_eq!(status, StatusCode::CONFLICT, "{json}");
         assert_eq!(json["error"], expected);
+        let (ticket_state, request_state, mismatches): (String, String, i32) = sqlx::query_as(
+            "SELECT t.state, r.state, t.mismatch_count
+             FROM native_approval_tickets t
+             JOIN native_approval_requests r ON r.tkt = t.tkt",
+        )
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+        if i < 2 {
+            assert_eq!(ticket_state, "attached", "{i}");
+            assert_eq!(request_state, "attached", "{i}");
+            assert_eq!(mismatches, i as i32 + 1);
+        } else {
+            assert_eq!(ticket_state, "cancelled");
+            assert_eq!(request_state, "cancelled");
+        }
     }
     let other_state: String = sqlx::query_scalar("SELECT state FROM native_approval_requests WHERE req = $1")
         .bind(URL_SAFE_NO_PAD.decode(&other).unwrap())
@@ -1640,13 +1667,28 @@ async fn bind3_approval_and_challenge_are_not_interchangeable(pool: PgPool) {
                 r#"{{"tkt":"{}","transcript":"{}","sig":"{}"}}"#,
                 ticket.tkt,
                 b64(&transcript.to_bytes()),
-                b64(b"not-an-approval")
+                b64(challenge_domain_signature(&world, &transcript).as_slice())
             )))
             .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{json}");
     assert_eq!(json["error"], "bad-signature");
+    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+}
+
+fn challenge_domain_signature(world: &World, transcript: &ApprovalTranscript) -> Vec<u8> {
+    let challenge = Challenge {
+        version: 1,
+        audience: world.native.issuer.clone(),
+        nonce: transcript.to_bytes(),
+        issued_at: transcript.issued_at,
+        expires_at: transcript.expires_at,
+    };
+    SoftwareSigner::from_ed25519_seed(world.device)
+        .sign_classical(&signing_payload(&challenge.to_bytes()))
+        .unwrap()
+        .bytes
 }
 
 #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
@@ -1778,15 +1820,31 @@ async fn order3_conflicted_before_approval_and_completion(pool: PgPool) {
     assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
     assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
     let view = ticket_json(&world, &ticket).await;
-    let stale = transcript_from(&view, world.xid, [0u8; 32], world.device, None);
-    let (status, json) = approve(&world, &ticket, &stale).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{json}");
-    assert_eq!(json["error"], "stale-state");
     let transcript = transcript_from(&view, world.xid, world.head, world.device, None);
     assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    let (waiting_req, waiting_cookie) = create_first_party(&world).await;
+    let waiting = mint(&world, world.xid).await;
+    assert_eq!(claim(&world, &waiting, &waiting_cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &waiting, &waiting_req, &waiting_cookie).await.0, StatusCode::OK);
     let prev = sha256(&world.genesis);
-    let (next, sigs, _) = signed(&world.control, 2, Some(prev), vec![]);
-    NativeAuthority::new(world.pool.clone()).ingest_candidate(&next, &sigs, true, None).await.unwrap();
+    let (left, left_sigs, _) = signed(&world.control, 2, Some(prev), vec![]);
+    let (right, right_sigs, _) = signed(&world.control, 2, Some(prev), vec![op(vec![3u8; 32])]);
+    let store = NativeAuthority::new(world.pool.clone());
+    store.ingest_candidate(&left, &left_sigs, true, None).await.unwrap();
+    store.ingest_candidate(&right, &right_sigs, true, None).await.unwrap();
+    let waiting_view = ticket_json(&world, &waiting).await;
+    let waiting_transcript = transcript_from(&waiting_view, world.xid, world.head, world.device, None);
+    let (status, json) = approve(&world, &waiting, &waiting_transcript).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"], "stale-state");
+    let still: String = sqlx::query_scalar(
+        "SELECT state FROM native_approval_requests WHERE req = $1",
+    )
+    .bind(URL_SAFE_NO_PAD.decode(&waiting_req).unwrap())
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(still, "attached");
     let (status, json, _) = complete(&world, &req, &cookie).await;
     assert_eq!(status, StatusCode::CONFLICT, "{json}");
     assert_eq!(json["error"], "authority-changed");
@@ -2190,7 +2248,7 @@ async fn parked_pages_are_walked_and_headers_are_set(pool: PgPool) {
     assert!(csp.contains("script-src"), "{csp}");
     let cookie = cookie_pair(response.headers().get(header::SET_COOKIE).and_then(|v| v.to_str().ok()).unwrap());
     let html = String::from_utf8(axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap().to_vec()).unwrap();
-    assert!(html.contains("<noscript>"));
+    assert!(html.contains("<noscript>This page needs its own script. With scripts off, the ticket secret stays in the address bar and this page cannot attach.</noscript>"));
     let req = html.split("data-req=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
     let (status, json) = status_of(&world, &req, &cookie).await;
     assert_eq!(status, StatusCode::OK, "{json}");
@@ -2228,7 +2286,7 @@ async fn parked_pages_are_walked_and_headers_are_set(pool: PgPool) {
     assert_eq!(attach_page.headers().get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()), Some("no-store"));
     assert_eq!(attach_page.headers().get(header::REFERRER_POLICY).and_then(|v| v.to_str().ok()), Some("no-referrer"));
     let attach_html = String::from_utf8(axum::body::to_bytes(attach_page.into_body(), 1_000_000).await.unwrap().to_vec()).unwrap();
-    assert!(attach_html.contains("<noscript>"));
+    assert!(attach_html.contains("<noscript>This page needs its own script. With scripts off, the ticket secret stays in the address bar and this page cannot attach.</noscript>"));
     assert!(attach_html.contains("/native-approval/claim"));
     assert!(attach_html.contains("/native-approval/attach"));
     let (req, cookie) = create_first_party(&world).await;
@@ -2381,4 +2439,763 @@ async fn parked_requests_are_capped_per_source(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{json}");
     assert_eq!(json["error"], "rate-limited");
+    sqlx::query("UPDATE native_approval_requests SET exp = 1 WHERE state = 'created'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let (status, json, _) = call(
+        &world.app,
+        peer(
+            Request::builder()
+                .method("POST")
+                .uri("/native-approval/requests")
+                .header("content-type", "application/json")
+                .header("origin", origin())
+                .body(Body::from(r#"{"purpose":"first-party-session"}"#))
+                .unwrap(),
+            12,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    sqlx::query("ALTER TABLE native_approval_rate RENAME TO native_approval_rate_away")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM native_approval_requests")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    let (status, json, _) = call(
+        &world.app,
+        peer(
+            Request::builder()
+                .method("POST")
+                .uri("/native-approval/requests")
+                .header("content-type", "application/json")
+                .header("origin", origin())
+                .body(Body::from(r#"{"purpose":"first-party-session"}"#))
+                .unwrap(),
+            13,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{json}");
+    let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM native_approval_requests")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(before, after);
+    sqlx::query("ALTER TABLE native_approval_rate_away RENAME TO native_approval_rate")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+}
+
+fn bind_secret(set_cookie: &str) -> String {
+    set_cookie
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .split_once('=')
+        .map(|(_, value)| value.to_string())
+        .unwrap_or_default()
+}
+
+async fn exchange(app: &Router, req: Request<Body>) -> (StatusCode, Value, Vec<String>) {
+    let response = app.clone().oneshot(req).await.unwrap();
+    let status = response.status();
+    let cookies: Vec<String> = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok().map(|text| text.to_string()))
+        .collect();
+    let bytes = axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, json, cookies)
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn stale_req_after_cookie_replacement_does_not_cancel_the_new_ticket(pool: PgPool) {
+    let world = world(pool).await;
+    let ticket = mint(&world, world.xid).await;
+    let (req, cookie) = create_first_party(&world).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    let view = ticket_json(&world, &ticket).await;
+    let transcript = transcript_from(&view, world.xid, world.head, world.device, None);
+    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    let (status, json, cookies) = exchange(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/complete")
+            .header("content-type", "application/json")
+            .header("origin", origin())
+            .header("cookie", &cookie)
+            .body(Body::from(format!(r#"{{"req":"{req}"}}"#)))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["session"], true);
+    let replacement = cookies
+        .iter()
+        .find(|cookie| cookie.contains("__Host-identikey-bind="))
+        .expect("complete replaces the bind cookie");
+    assert!(replacement.contains("Max-Age=600"));
+    assert_ne!(bind_secret(replacement), bind_secret(&cookie));
+    let next = mint(&world, world.xid).await;
+    let fresh = cookie_pair(replacement);
+    assert_eq!(claim(&world, &next, &fresh).await, StatusCode::OK);
+    let (status, json) = attach(&world, &next, &req, &fresh).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"], "expired");
+    let view = ticket_json(&world, &next).await;
+    assert_eq!(view["ticket_state"], "claimed", "{view}");
+    let old: String = sqlx::query_scalar("SELECT state FROM native_approval_requests WHERE req = $1")
+        .bind(URL_SAFE_NO_PAD.decode(&req).unwrap())
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(old, "completed");
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn created_request_past_its_exp_does_not_attach(pool: PgPool) {
+    let world = world(pool).await;
+    let (req, cookie) = create_first_party(&world).await;
+    let ticket = mint(&world, world.xid).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    sqlx::query("UPDATE native_approval_requests SET exp = 1 WHERE state = 'created'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let (status, json) = attach(&world, &ticket, &req, &cookie).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"], "expired");
+    let state: String = sqlx::query_scalar("SELECT state FROM native_approval_requests WHERE req = $1")
+        .bind(URL_SAFE_NO_PAD.decode(&req).unwrap())
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "created");
+    let ticket_state: String = sqlx::query_scalar("SELECT state FROM native_approval_tickets")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(ticket_state, "claimed");
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn attach_page_finishes_a_first_party_sign_in(pool: PgPool) {
+    let world = world(pool).await;
+    let page = world
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/native-approval/attach")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let html = String::from_utf8(
+        axum::body::to_bytes(page.into_body(), 1_000_000)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let finish = html.find("async function finish").expect("finish");
+    let status_at = html[finish..].find("/native-approval/status").expect("status");
+    let complete_at = html[finish..].find("/native-approval/complete").expect("complete");
+    assert!(status_at < complete_at);
+    assert!(html.contains("finish(created.req)"));
+    let (req, cookie) = create_first_party(&world).await;
+    let ticket = mint(&world, world.xid).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    let view = ticket_json(&world, &ticket).await;
+    let transcript = transcript_from(&view, world.xid, world.head, world.device, None);
+    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    let (status, json) = status_of(&world, &req, &cookie).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["state"], "approved");
+    let (status, json, set_cookie) = complete(&world, &req, &cookie).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["session"], true);
+    let account = world
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/account")
+                .header("cookie", cookie_pair(&set_cookie))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(account.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn uncounted_approve_answers_leave_the_cap(pool: PgPool) {
+    let world = world(pool).await;
+    let ticket = mint(&world, world.xid).await;
+    let (req, cookie) = create_first_party(&world).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    let transcript = ApprovalTranscript {
+        issuer: world.native.issuer.clone(),
+        use_for: ApprovalUse::FirstPartySession,
+        request_id: [0u8; 16],
+        server_random: [0u8; 32],
+        ticket_id: [0u8; 16],
+        bind: [0u8; 32],
+        issued_at: 1,
+        expires_at: 2,
+        xid: world.xid,
+        authority_state: world.head,
+        key: ApprovalPublicKey::Classical(ClassicalPublicKey {
+            alg: ClassicalAlg::Ed25519,
+            bytes: SoftwareSigner::from_ed25519_seed(world.device).classical_public_key().bytes,
+        }),
+    };
+    for _ in 0..9 {
+        let (status, json) = approve(&world, &ticket, &transcript).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{json}");
+        assert_eq!(json["error"], "not-attached");
+    }
+    let attempts: i32 = sqlx::query_scalar("SELECT approve_attempts FROM native_approval_tickets")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 0);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    let attached = ticket_json(&world, &ticket).await;
+    let transcript = transcript_from(&attached, world.xid, world.head, world.device, None);
+    let mut a = [0u8; 4];
+    let mut b = [0u8; 4];
+    a.copy_from_slice(&world.xid[0..4]);
+    b.copy_from_slice(&world.xid[4..8]);
+    let mut hold = world.pool.acquire().await.unwrap().detach();
+    sqlx::query("SELECT pg_advisory_lock($1, $2)")
+        .bind(i32::from_be_bytes(a))
+        .bind(i32::from_be_bytes(b))
+        .execute(&mut hold)
+        .await
+        .unwrap();
+    for _ in 0..9 {
+        let (status, json) = approve(&world, &ticket, &transcript).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{json}");
+        assert_eq!(json["error"], "busy");
+    }
+    sqlx::query("SELECT pg_advisory_unlock($1, $2)")
+        .bind(i32::from_be_bytes(a))
+        .bind(i32::from_be_bytes(b))
+        .execute(&mut hold)
+        .await
+        .unwrap();
+    let attempts: i32 = sqlx::query_scalar("SELECT approve_attempts FROM native_approval_tickets")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 0);
+    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    let attempts: i32 = sqlx::query_scalar("SELECT approve_attempts FROM native_approval_tickets")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 0);
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn concurrent_identical_approve_stays_approved(pool: PgPool) {
+    let world = world(pool).await;
+    let ticket = mint(&world, world.xid).await;
+    let (req, cookie) = create_first_party(&world).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    let view = ticket_json(&world, &ticket).await;
+    let transcript = transcript_from(&view, world.xid, world.head, world.device, None);
+    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    let left = approve(&world, &ticket, &transcript);
+    let right = approve(&world, &ticket, &transcript);
+    let ((left_status, left_json), (right_status, right_json)) = tokio::join!(left, right);
+    assert_eq!(left_status, StatusCode::OK, "{left_json}");
+    assert_eq!(left_json["state"], "approved");
+    assert_eq!(right_status, StatusCode::OK, "{right_json}");
+    assert_eq!(right_json["state"], "approved");
+    let attempts: i32 = sqlx::query_scalar("SELECT approve_attempts FROM native_approval_tickets")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 0);
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn attach_page_shows_the_claimed_identity_before_the_click(pool: PgPool) {
+    let world = world(pool).await;
+    let qs = "response_type=code&client_id=smoke&redirect_uri=http://127.0.0.1:9999/cb&code_challenge=challenge-challenge-challenge-challenge-ch&code_challenge_method=S256";
+    let parked = world.app.clone().oneshot(park_req(qs, 21)).await.unwrap();
+    let cookie = cookie_pair(
+        parked
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap(),
+    );
+    let html = String::from_utf8(
+        axum::body::to_bytes(parked.into_body(), 1_000_000)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let req = html
+        .split("data-req=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(html.contains("function forget()"));
+    assert!(html.contains("if (body.error === 'bad-secret') { forget();"));
+    let page = world
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/native-approval/attach")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let attach_html = String::from_utf8(
+        axum::body::to_bytes(page.into_body(), 1_000_000)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(attach_html.contains("id=\"who\""));
+    assert!(!attach_html.contains("innerHTML"));
+    let claimed = attach_html.find("post('/native-approval/claim'").expect("claim");
+    let who = attach_html[claimed..].find("who.textContent = body.client_id").expect("who");
+    let offer = attach_html[claimed..].find("offer()").expect("offer");
+    assert!(who < offer, "the identity is written before a stored request is offered");
+    assert!(attach_html.contains("body.xid"));
+    assert!(attach_html.contains("if (body.state !== 'created')"));
+    assert!(attach_html.contains("function forget()"));
+    let ticket = mint(&world, world.xid).await;
+    let (status, json, _) = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/claim")
+            .header("content-type", "application/json")
+            .header("origin", origin())
+            .header("cookie", &cookie)
+            .body(Body::from(format!(
+                r#"{{"tkt":"{}","attach_secret":"{}"}}"#,
+                ticket.tkt, ticket.attach_secret
+            )))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["xid"], Xid::from_bytes(world.xid).to_string());
+    assert_eq!(json["client_id"], "smoke");
+    let _ = req;
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn concurrent_claims_exactly_one_is_claimed(pool: PgPool) {
+    let world = world(pool).await;
+    let ticket = mint(&world, world.xid).await;
+    let (_, cookie) = create_first_party(&world).await;
+    let body = format!(
+        r#"{{"tkt":"{}","attach_secret":"{}"}}"#,
+        ticket.tkt, ticket.attach_secret
+    );
+    let left_call = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/claim")
+            .header("content-type", "application/json")
+            .header("origin", origin())
+            .header("cookie", &cookie)
+            .body(Body::from(body.clone()))
+            .unwrap(),
+    );
+    let right_call = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/claim")
+            .header("content-type", "application/json")
+            .header("origin", origin())
+            .header("cookie", &cookie)
+            .body(Body::from(body))
+            .unwrap(),
+    );
+    let (left, right) = tokio::join!(left_call, right_call);
+    let claimed = [&left, &right]
+        .into_iter()
+        .filter(|(status, json, _)| *status == StatusCode::OK && json["state"] == "claimed")
+        .count();
+    assert_eq!(claimed, 1, "{left:?} {right:?}");
+    let other = [&left, &right]
+        .into_iter()
+        .find(|(status, _, _)| *status != StatusCode::OK)
+        .expect("the loser is not claimed");
+    assert_eq!(other.0, StatusCode::CONFLICT);
+    assert_eq!(other.1["error"], "cancelled");
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn binding_cookie_refreshes_on_create_park_and_claim(pool: PgPool) {
+    let world = world(pool).await;
+    let (status, _, cookies) = exchange(
+        &world.app,
+        peer(
+            Request::builder()
+                .method("POST")
+                .uri("/native-approval/requests")
+                .header("content-type", "application/json")
+                .header("origin", origin())
+                .body(Body::from(r#"{"purpose":"first-party-session"}"#))
+                .unwrap(),
+            31,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(cookies[0].contains("Max-Age=600"), "{}", cookies[0]);
+    let first = bind_secret(&cookies[0]);
+    let (status, _, again) = exchange(
+        &world.app,
+        peer(
+            Request::builder()
+                .method("POST")
+                .uri("/native-approval/requests")
+                .header("content-type", "application/json")
+                .header("origin", origin())
+                .header("cookie", cookie_pair(&cookies[0]))
+                .body(Body::from(r#"{"purpose":"first-party-session"}"#))
+                .unwrap(),
+            31,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bind_secret(&again[0]), first);
+    assert!(again[0].contains("Max-Age=600"));
+    let qs = "response_type=code&client_id=smoke&redirect_uri=http://127.0.0.1:9999/cb&code_challenge=challenge-challenge-challenge-challenge-ch&code_challenge_method=S256";
+    let (status, _, parked) = exchange(
+        &world.app,
+        peer(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/native-approval/park?{qs}"))
+                .header("origin", origin())
+                .header("cookie", cookie_pair(&cookies[0]))
+                .body(Body::empty())
+                .unwrap(),
+            32,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bind_secret(&parked[0]), first);
+    assert!(parked[0].contains("Max-Age=600"));
+    let ticket = mint(&world, world.xid).await;
+    let (status, json, claimed) = exchange(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/claim")
+            .header("content-type", "application/json")
+            .header("origin", origin())
+            .header("cookie", cookie_pair(&cookies[0]))
+            .body(Body::from(format!(
+                r#"{{"tkt":"{}","attach_secret":"{}"}}"#,
+                ticket.tkt, ticket.attach_secret
+            )))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(bind_secret(&claimed[0]), first);
+    assert!(claimed[0].contains("Max-Age=600"));
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn recheck_refuses_refresh_when_the_flag_is_off(pool: PgPool) {
+    let main = include_str!("main.rs");
+    let recheck = main.find("provider.set_native_recheck").expect("recheck");
+    let flag = main[recheck..].find("if native_approval_on").expect("flag");
+    assert!(flag > 0);
+    let world = world(pool).await;
+    let verifier = "verifier-verifier-verifier-verifier-verifier";
+    let challenge = b64(&sha256(verifier.as_bytes()));
+    let pending = identikey_oidc::PendingAuthorization {
+        client_id: "smoke".into(),
+        redirect_uri: "http://127.0.0.1:9999/cb".into(),
+        code_challenge: challenge.clone(),
+        state: None,
+        nonce: None,
+        scope: "openid".into(),
+    };
+    let parked = crate::native_approval::park_authorize(
+        &world.native,
+        pending,
+        &axum::http::HeaderMap::new(),
+        [9u8; 32],
+    )
+    .await;
+    let cookie = cookie_pair(
+        parked
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap(),
+    );
+    let req: String = sqlx::query_scalar("SELECT encode(req, 'base64') FROM native_approval_requests")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    let req = req.replace('+', "-").replace('/', "_").trim_end_matches('=').to_string();
+    let ticket = mint(&world, world.xid).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    let view = ticket_json(&world, &ticket).await;
+    let transcript = transcript_from(
+        &view,
+        world.xid,
+        world.head,
+        world.device,
+        Some(OidcFields {
+            client_id: "smoke".into(),
+            redirect_uri: "http://127.0.0.1:9999/cb".into(),
+            code_challenge: challenge,
+            scope: "openid".into(),
+            nonce: None,
+            rp_state: None,
+        }),
+    );
+    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    let (status, json, _) = complete(&world, &req, &cookie).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let code = url::Url::parse(json["redirect"].as_str().unwrap()).unwrap();
+    let code = code.query_pairs().find(|(key, _)| key == "code").unwrap().1.to_string();
+    let (status, token, _) = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/token")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!(
+                "grant_type=authorization_code&code={code}&redirect_uri=http://127.0.0.1:9999/cb&client_id=smoke&code_verifier={verifier}"
+            )))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let refresh = token["refresh_token"].as_str().unwrap().to_string();
+    let prev = sha256(&world.genesis);
+    let (next, sigs, _) = signed(&world.control, 2, Some(prev), vec![]);
+    NativeAuthority::new(world.pool.clone())
+        .ingest_candidate(&next, &sigs, true, None)
+        .await
+        .unwrap();
+    let off = with_native_approval(
+        router_with_keyring(
+            world.native.store.clone(),
+            Arc::clone(&world.native.provider),
+            false,
+            parse_webauthn_config(Some("localhost"), Some("http://127.0.0.1:8080")).unwrap(),
+            Arc::clone(&world.native.accounts),
+            Arc::new(ManagedKeyring::single("test", [0x6d; 32])),
+            None,
+            false,
+        ),
+        None,
+    );
+    let (status, refreshed, _) = call(
+        &off,
+        Request::builder()
+            .method("POST")
+            .uri("/token")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!(
+                "grant_type=refresh_token&refresh_token={refresh}&client_id=smoke"
+            )))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refreshed}");
+    assert_eq!(refreshed["error"], "invalid_grant");
+}
+
+fn handoff_record(secret: &[u8; 32], seq: u64, prev: [u8; 32], xid: [u8; 32]) -> (Vec<u8>, Vec<RawSig>) {
+    let mut map = Map::new();
+    map.insert("prev", CBOR::to_byte_string(prev));
+    map.insert("seq", seq);
+    map.insert("v", 3u64);
+    map.insert("xid", CBOR::to_byte_string(xid));
+    let unsigned = CBOR::from(map).to_cbor_data();
+    let msg = CBOR::from(vec![
+        CBOR::from(identikey_auth::native_state::HANDOFF_DOMAIN),
+        CBOR::to_byte_string(unsigned.clone()),
+    ])
+    .to_cbor_data();
+    (
+        unsigned,
+        vec![RawSig {
+            alg: "ed25519".into(),
+            sig: sign(secret, &msg),
+        }],
+    )
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn stale_state_for_conflict_and_superseded_over_http(pool: PgPool) {
+    let world = world(pool).await;
+    let control = [4u8; 32];
+    let device = [5u8; 32];
+    let pk = SoftwareSigner::from_ed25519_seed(device).classical_public_key().bytes;
+    let (genesis, sigs, xid) = signed(&control, 1, None, vec![op(pk.clone())]);
+    let store = NativeAuthority::new(world.pool.clone());
+    store.ingest_candidate(&genesis, &sigs, true, None).await.unwrap();
+    let head = sha256(&genesis);
+    let (left, left_sigs, _) = signed(&control, 2, Some(head), vec![]);
+    let (right, right_sigs, _) = signed(&control, 2, Some(head), vec![op(vec![6u8; 32])]);
+    store.ingest_candidate(&left, &left_sigs, true, None).await.unwrap();
+    store.ingest_candidate(&right, &right_sigs, true, None).await.unwrap();
+    let ticket = mint(&world, xid).await;
+    let (req, cookie) = create_first_party(&world).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    let view = ticket_json(&world, &ticket).await;
+    let transcript = transcript_from(&view, xid, head, device, None);
+    let (status, json) = post_approve(&world, &ticket, &transcript, device).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"], "stale-state");
+
+    let control = [6u8; 32];
+    let device = [7u8; 32];
+    let pk = SoftwareSigner::from_ed25519_seed(device).classical_public_key().bytes;
+    let (genesis, sigs, xid) = signed(&control, 1, None, vec![op(pk)]);
+    store.ingest_candidate(&genesis, &sigs, true, None).await.unwrap();
+    let (hand, hand_sigs) = handoff_record(&control, 2, sha256(&genesis), xid);
+    let superseded = store.ingest_candidate(&hand, &hand_sigs, true, None).await.unwrap();
+    assert!(matches!(
+        superseded.outcome,
+        identikey_keys::native_authority::Outcome::Superseded
+    ));
+    let ticket = mint(&world, xid).await;
+    let (req, cookie) = create_first_party(&world).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    let view = ticket_json(&world, &ticket).await;
+    let transcript = transcript_from(&view, xid, sha256(&genesis), device, None);
+    let (status, json) = post_approve(&world, &ticket, &transcript, device).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"], "stale-state");
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn unregistered_client_park_stores_nothing(pool: PgPool) {
+    let world = world(pool).await;
+    let qs = "response_type=code&client_id=missing&redirect_uri=http://127.0.0.1:9999/cb&code_challenge=challenge-challenge-challenge-challenge-ch&code_challenge_method=S256";
+    let (status, json, _) = call(&world.app, park_req(qs, 41)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    assert_eq!(json["error"], "invalid_client");
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM native_approval_requests")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn claim_of_an_expired_ticket_expires_the_row(pool: PgPool) {
+    let world = world(pool).await;
+    let t0 = 1_700_000_000u64;
+    world.native.now_override.store(t0, std::sync::atomic::Ordering::Relaxed);
+    let ticket = mint(&world, world.xid).await;
+    let (_, cookie) = create_first_party(&world).await;
+    world.native.now_override.store(t0 + 121, std::sync::atomic::Ordering::Relaxed);
+    let (status, json, _) = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/claim")
+            .header("content-type", "application/json")
+            .header("origin", origin())
+            .header("cookie", &cookie)
+            .body(Body::from(format!(
+                r#"{{"tkt":"{}","attach_secret":"{}"}}"#,
+                ticket.tkt, ticket.attach_secret
+            )))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"], "expired");
+    let state: String = sqlx::query_scalar("SELECT state FROM native_approval_tickets")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "expired");
+}
+
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn non_base64url_bearer_is_malformed_and_cancel_is_not_a_raw_state(pool: PgPool) {
+    let world = world(pool).await;
+    let ticket = mint(&world, world.xid).await;
+    let (status, json, _) = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/approve")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer !!!")
+            .body(Body::from(format!(r#"{{"tkt":"{}","transcript":"YQ","sig":"YQ"}}"#, ticket.tkt)))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    assert_eq!(json["error"], "malformed");
+    let (req, cookie) = create_first_party(&world).await;
+    assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
+    assert_eq!(attach(&world, &ticket, &req, &cookie).await.0, StatusCode::OK);
+    let view = ticket_json(&world, &ticket).await;
+    let transcript = transcript_from(&view, world.xid, world.head, world.device, None);
+    assert_eq!(approve(&world, &ticket, &transcript).await.0, StatusCode::OK);
+    let (status, json, _) = complete(&world, &req, &cookie).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (status, json, _) = call(
+        &world.app,
+        Request::builder()
+            .method("POST")
+            .uri("/native-approval/cancel")
+            .header("content-type", "application/json")
+            .header("origin", origin())
+            .header("cookie", &cookie)
+            .body(Body::from(format!(r#"{{"req":"{req}"}}"#)))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"], "terminal");
+    assert_ne!(json["error"], "completed");
 }
