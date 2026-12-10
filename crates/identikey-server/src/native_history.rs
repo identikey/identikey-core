@@ -134,6 +134,7 @@ pub fn declared_uri(raw: &str) -> Result<String, &'static str> {
 }
 
 /// The host name of a URI that `declared_uri` accepted.
+#[cfg(test)]
 fn host_of(normal: &str) -> &str {
     let rest = normal.get(8..).unwrap_or("");
     let end = rest.find(['/', ':']).unwrap_or(rest.len());
@@ -143,6 +144,7 @@ fn host_of(normal: &str) -> &str {
 /// Checks a whole declared set: 2 to 5 entries, each valid, no two with
 /// one host name. The host does not need this. It is here so the rule
 /// and the vectors have one implementation on the server side.
+#[cfg(test)]
 pub fn declared_set(uris: &[&str]) -> Result<Vec<String>, &'static str> {
     if !(2..=5).contains(&uris.len()) {
         return Err("count");
@@ -533,6 +535,7 @@ impl Bundle {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn post_body(entry: &Signed, document: Option<&[u8]>) -> Vec<u8> {
     let mut map = vec![("entry".into(), entry.value())];
     if let Some(doc) = document {
@@ -554,6 +557,7 @@ fn read_post(data: &[u8]) -> Option<(Signed, Option<Vec<u8>>)> {
     Some((entry, document))
 }
 
+#[cfg(test)]
 pub(crate) fn sync_body(tkt: &[u8; 16], transcript: &[u8], sig: &[u8], chain: &[Signed]) -> Vec<u8> {
     Value::Map(vec![
         ("tkt".into(), Value::Bytes(tkt.to_vec())),

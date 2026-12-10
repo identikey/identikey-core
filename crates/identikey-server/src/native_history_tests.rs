@@ -1672,3 +1672,37 @@ async fn issuer_sync_load_refusals_and_a_fake_proof(pool: PgPool) {
     let none = host(&pool, Some(BASE_A)).await;
     assert_eq!(go(none.app.clone(), 3, id.chain.clone()).await.status, StatusCode::NOT_FOUND);
 }
+
+/// Design 4.5: record text is chosen by whoever holds the identity's keys.
+/// A head with markup in an operational entry reaches the provider through
+/// issuer-sync, the identity signs in, and the account page shows none of
+/// it as markup. This reads the page the `/account` route serves for a
+/// native session (`native_account_html`); the route adds the policy
+/// header, which quf.8's own tests cover.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn hostile_record_text_does_not_reach_the_account_page(pool: PgPool) {
+    const HOSTILE: &str = "<script src=//ab.cd></script>";
+    let world = provider(&pool).await;
+    let mut id = Ident::new(1, &[BASE_A, BASE_B]);
+    let ops = vec![
+        // Entries are ordered by (alg, key), and `<` sorts before `e`.
+        op(HOSTILE, &[0x3c; 8], &[HOSTILE]),
+        op("ed25519", &public(&id.device), &["auth"]),
+    ];
+    let hostile = record(&id.control, 2, Some(id.head()), ops, Some(&id.doc));
+    id.chain.push(hostile);
+    let session = attached(&world, id.xid, id.head(), &id.device).await;
+    assert_eq!(sync(&world, &session, &id.chain).await.outcome(), "synced");
+    let (status, answer) = approve(&world, &session).await;
+    assert_eq!((status, answer["state"].as_str()), (StatusCode::OK, Some("approved")), "{answer}");
+
+    let store = identikey_keys::KeysStore::from_pool(pool.clone());
+    let page = crate::native_approval::native_account_html(&store, Xid::from_bytes(id.xid))
+        .await
+        .expect("the identity is active at the provider");
+    assert!(page.contains("&lt;script"), "the entry is shown, escaped: {page}");
+    assert!(!page.contains("<script"), "{page}");
+    assert!(!page.contains(HOSTILE), "{page}");
+    // No service log line holds text from the record.
+    assert!(world.svc.lines().iter().all(|l| !l.contains("script")));
+}

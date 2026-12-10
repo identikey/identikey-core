@@ -15,13 +15,25 @@ from it.
 - [x] Alone mode `identikey-server native-history serve`, with optional
       built-in TLS; flag, base and mount in `main.rs`.
 - [x] Server tests of design section 10
-      (`native_history_tests.rs`, 20 tests).
-- [ ] Wire standard and vectors in identikey-protocol.
-- [ ] `crates/identikey-server/docs/native-history-host.md`.
-- [ ] `scripts/native-history-journey.sh` (host part).
-- [ ] The `/account` test of design 4.5 (hostile record text on the
-      page after a sync and a sign-in).
-- [ ] Release replay figures for Ed25519 and ML-DSA-87 chains.
+      (`native_history_tests.rs`, 21 tests).
+- [x] Wire standard and vectors in identikey-protocol (`f35de93`):
+      `docs/standards/identikey-native-history-service-v1.md` and
+      `docs/standards/vectors/native-history-service-v1/`. The vectors
+      are generated and checked by `native_history_vectors.rs`
+      (`NATIVE_HISTORY_VECTORS_WRITE=1` rewrites them). The `reader`
+      cases were written from the rules and no reader has run them.
+- [x] `crates/identikey-server/docs/native-history-host.md`.
+- [x] `scripts/native-history-journey.sh` (host part: three alone hosts
+      over TLS, the vectors replayed, 8 checks). The wallet runs and
+      the provider run over HTTP wait for stage 2 and are listed at the
+      top of the script.
+- [x] The account page test of design 4.5
+      (`hostile_record_text_does_not_reach_the_account_page`). It reads
+      the page through `native_account_html` after a real sync and
+      approval, not through the `/account` route with a session cookie.
+- [ ] Release replay figures for Ed25519 and ML-DSA-87 chains. Not
+      measured. The heavy class uses the design's 250 ms and 32 records
+      unchanged.
 - [ ] Delete `native-approval load-history` (design 4.4). **quf.8's
       lane, after the sync journey passes.**
 

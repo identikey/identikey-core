@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# Native history journey, stage 1: the part that runs without the desktop
+# client (bead identikey-core-quf.7, design section 10).
+#
+# Starts three hosts in the alone mode, each with its own new database,
+# its own base and its own certificate signed by a certificate authority
+# made here, and replays the protocol vectors against them over TLS. It
+# drops the databases and the directory on exit and exits non-zero on any
+# failure.
+#
+# This is three processes on one machine run by one person. It shows the
+# network boundary and nothing about who operates a host.
+#
+# Needs: a local Postgres that the current user may create databases in,
+# openssl, curl, python3, and the identikey-protocol checkout beside this
+# one (or IDENTIKEY_PROTOCOL).
+#
+#   scripts/native-history-journey.sh
+#
+# NHJ_PG       server part of the database URL
+#              (default postgres://$PGUSER-or-$USER@localhost:5432)
+# NHJ_KEEP=1   keep the work directory and the databases
+#
+# WAITS FOR STAGE 2 (the desktop client). The driver for these is the set
+# of ignored tests in identikey-desktop `native_resolution.rs`, which this
+# script will run with `cargo test -- --ignored` once they exist:
+#   - setup and publish from a wallet; the mark; publish with a host down
+#   - every freshness run (threshold, stale host, disagreement, relocation,
+#     document withheld, stale-backup restore)
+#   - every evidence publication run and the former-host runs
+#   - "Provider behind": the OP as the fourth process, `stale-state`, then
+#     issuer-sync, then `approved`. The same sequence already runs in
+#     process, against the real approval routes, in the server test
+#     `stale_state_then_synced_then_approved`.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PROTOCOL="${IDENTIKEY_PROTOCOL:-$ROOT/../identikey-protocol}"
+VECTORS="$PROTOCOL/docs/standards/vectors/native-history-service-v1/native-history-service-v1.json"
+PG="${NHJ_PG:-postgres://${PGUSER:-$USER}@localhost:5432}"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/native-history-journey.XXXXXX")"
+RUN="nhj_$$"
+HOSTS=(a b c)
+PIDS=()
+PASSED=0
+
+say() { printf '%s\n' "$*"; }
+fail() { say "FAIL: $*"; exit 1; }
+pass() { PASSED=$((PASSED + 1)); say "ok   $*"; }
+
+cleanup() {
+  local code=$?
+  for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && kill "$pid" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  [ "$code" = 0 ] || say "native-history-journey: failed (exit $code)"
+  if [ "${NHJ_KEEP:-}" = 1 ]; then
+    say "kept: $WORK and databases ${RUN}_{a,b,c}"
+  else
+    for h in "${HOSTS[@]}"; do dropdb --if-exists "${RUN}_$h" 2>/dev/null || true; done
+    rm -rf "$WORK"
+  fi
+  exit "$code"
+}
+trap cleanup EXIT
+
+[ -f "$VECTORS" ] || fail "no vectors at $VECTORS"
+for tool in openssl curl python3 createdb dropdb; do
+  command -v "$tool" >/dev/null || fail "$tool is not installed"
+done
+
+say "building identikey-server"
+(cd "$ROOT" && cargo build -q -p identikey-server)
+BIN="$ROOT/target/debug/identikey-server"
+
+# The vectors, as files: bodies as bytes, expected answers as "status" and bytes.
+python3 - "$VECTORS" "$WORK" <<'PY'
+import json, os, sys
+v = json.load(open(sys.argv[1])); out = sys.argv[2]
+def put(name, hexed):
+    with open(os.path.join(out, name), "wb") as f: f.write(bytes.fromhex(hexed))
+def rows(prefix, rows, skip=lambda r: False):
+    names = []
+    for i, r in enumerate(rows):
+        if skip(r): continue
+        put(f"{prefix}.{i}.req", r["request"])
+        put(f"{prefix}.{i}.want", r["answer"]["body"])
+        open(os.path.join(out, f"{prefix}.{i}.status"), "w").write(str(r["answer"]["status"]))
+        open(os.path.join(out, f"{prefix}.{i}.name"), "w").write(r["name"])
+        names.append(str(i))
+    open(os.path.join(out, f"{prefix}.rows"), "w").write(" ".join(names))
+open(os.path.join(out, "xid"), "w").write(v["identity"]["xid_base58"])
+open(os.path.join(out, "hosts"), "w").write(" ".join(v["identity"]["hosts"]) + "\n")
+seed = [r for r in v["seeds"]["rows"] if r["name"] == "accepted"][0]
+put("seed.req", seed["request"]); put("seed.want", seed["answer"]["body"])
+again = [r for r in v["seeds"]["rows"] if r["name"] == "accepted-again"][0]
+put("seed-again.want", again["answer"]["body"])
+for name, b in v["bundles"].items(): put(f"bundle.{name}", b["bytes"])
+# The superseded row runs against a second identity whose seed is not in the file.
+rows("publish", v["publish"]["rows"], lambda r: r["name"].startswith("superseded"))
+ns = v["not_served"]
+rows("probe", [{"name": r["name"], "request": r["request"], "answer": ns["answer"]} for r in ns["requests"]])
+PY
+
+XID="$(cat "$WORK/xid")"
+read -r -a BASES <"$WORK/hosts"
+
+say "making a certificate authority and three certificates"
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$WORK/ca.key" 2>/dev/null
+openssl req -x509 -new -key "$WORK/ca.key" -days 2 -subj "/CN=native-history-journey CA" \
+  -addext "basicConstraints=critical,CA:TRUE" -out "$WORK/ca.pem" 2>/dev/null
+
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+
+declare -a NAME PORT
+start_host() {
+  local i=$1 h=${HOSTS[$1]}
+  IDENTIKEY_NATIVE_HISTORY_BASE="${BASES[$i]}" DATABASE_URL="$PG/${RUN}_$h" \
+    "$BIN" native-history serve --bind "127.0.0.1:${PORT[$i]}" \
+    --tls-cert "$WORK/$h.pem" --tls-key "$WORK/$h.key" >>"$WORK/$h.log" 2>&1 &
+  PIDS[$i]=$!
+}
+
+# curl to host i by its declared name. Writes the body to $WORK/got and prints the status.
+http() {
+  local i=$1 method=$2 path=$3 body=${4:-}
+  local args=(-sS --cacert "$WORK/ca.pem" --connect-to "${NAME[$i]}:443:127.0.0.1:${PORT[$i]}"
+    -o "$WORK/got" -D "$WORK/got.headers" -w '%{http_code}' -X "$method")
+  [ -n "$body" ] && args+=(-H 'content-type: application/cbor' --data-binary "@$body")
+  curl "${args[@]}" "https://${NAME[$i]}$path"
+}
+
+# As http, and waits out 429 and 503 as a client must.
+http_patient() {
+  local status
+  for _ in $(seq 1 30); do
+    status="$(http "$@")"
+    case "$status" in
+      429 | 503)
+        local wait
+        wait="$(awk 'tolower($1)=="retry-after:" {print $2+0}' "$WORK/got.headers")"
+        sleep "${wait:-1}"
+        ;;
+      *) printf '%s' "$status"; return ;;
+    esac
+  done
+  printf '%s' "$status"
+}
+
+wait_ready() {
+  local i=$1
+  for _ in $(seq 1 100); do
+    http "$i" GET /native-history/v1 >/dev/null 2>&1 && return
+    kill -0 "${PIDS[$i]}" 2>/dev/null || { cat "$WORK/${HOSTS[$i]}.log"; fail "host ${HOSTS[$i]} exited"; }
+    sleep 0.1
+  done
+  fail "host ${HOSTS[$i]} did not come up"
+}
+
+for i in 0 1 2; do
+  h=${HOSTS[$i]}
+  NAME[$i]="${BASES[$i]#https://}"
+  PORT[$i]="$(free_port)"
+  createdb "${RUN}_$h"
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$WORK/$h.key" 2>/dev/null
+  openssl req -new -key "$WORK/$h.key" -subj "/CN=${NAME[$i]}" -out "$WORK/$h.csr" 2>/dev/null
+  printf 'subjectAltName=DNS:%s\n' "${NAME[$i]}" >"$WORK/$h.ext"
+  openssl x509 -req -in "$WORK/$h.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial \
+    -days 2 -extfile "$WORK/$h.ext" -out "$WORK/$h.pem" 2>/dev/null
+  start_host "$i"
+done
+for i in 0 1 2; do wait_ready "$i"; done
+
+expect() { # name, wanted status, got status, wanted body file
+  [ "$3" = "$2" ] || fail "$1: status $3, wanted $2"
+  cmp -s "$WORK/got" "$4" || fail "$1: body differs"
+}
+
+# 1. Each host answers under its declared name with its own base.
+for i in 0 1 2; do
+  status="$(http "$i" GET /native-history/v1)"
+  [ "$status" = 200 ] || fail "service description on ${HOSTS[$i]}: $status"
+  grep -q "${BASES[$i]}" "$WORK/got" || fail "host ${HOSTS[$i]} does not state its base"
+done
+pass "three hosts answer over TLS under their declared names and state their bases"
+
+# 2. Nothing is served before a seed, and a probe learns nothing.
+: >"$WORK/empty"
+for i in 0 1 2; do
+  expect "GET before the seed on ${HOSTS[$i]}" 404 "$(http "$i" GET "/native-history/v1/$XID")" "$WORK/empty"
+done
+for n in $(cat "$WORK/probe.rows"); do
+  expect "probe: $(cat "$WORK/probe.$n.name")" "$(cat "$WORK/probe.$n.status")" \
+    "$(http_patient 0 POST "/native-history/v1/$XID/records" "$WORK/probe.$n.req")" "$WORK/probe.$n.want"
+done
+pass "not served: GET is 404 and the five POST probes get the one answer of the vectors"
+
+# 3. The seed, to each host directly. Each then serves the same bytes.
+for i in 0 1 2; do
+  expect "seed on ${HOSTS[$i]}" 200 "$(http_patient "$i" PUT "/native-history/v1/$XID" "$WORK/seed.req")" "$WORK/seed.want"
+  expect "GET after the seed on ${HOSTS[$i]}" 200 "$(http "$i" GET "/native-history/v1/$XID")" "$WORK/bundle.four-records"
+  grep -qi '^cache-control: no-store' "$WORK/got.headers" || fail "no-store is missing"
+  grep -qiE '^(etag|last-modified|access-control-)' "$WORK/got.headers" && fail "a header the standard forbids"
+done
+expect "the same seed again on a" 200 "$(http_patient 0 PUT "/native-history/v1/$XID" "$WORK/seed.req")" "$WORK/seed-again.want"
+pass "seeded three hosts; each serves the four-record bundle byte for byte; a repeated seed stores nothing"
+
+# 4. The publish rows of the vectors against host a, in order.
+for n in $(cat "$WORK/publish.rows"); do
+  expect "publish: $(cat "$WORK/publish.$n.name")" "$(cat "$WORK/publish.$n.status")" \
+    "$(http_patient 0 POST "/native-history/v1/$XID/records" "$WORK/publish.$n.req")" "$WORK/publish.$n.want"
+done
+expect "GET on a after the rivals" 200 "$(http 0 GET "/native-history/v1/$XID")" "$WORK/bundle.rivals-in-other"
+pass "host a gives the vectors' answer for every publish row and now serves the conflict bundle"
+
+# 5. Hosts share nothing: b and c are where the seed left them.
+for i in 1 2; do
+  expect "GET on ${HOSTS[$i]} after a changed" 200 "$(http "$i" GET "/native-history/v1/$XID")" "$WORK/bundle.four-records"
+done
+pass "hosts b and c are unchanged: a reader of a, b and c sees a fork and two shorter chains"
+
+# 6. A restart loses nothing.
+kill "${PIDS[0]}"; wait "${PIDS[0]}" 2>/dev/null || true
+start_host 0; wait_ready 0
+expect "GET on a after a restart" 200 "$(http 0 GET "/native-history/v1/$XID")" "$WORK/bundle.rivals-in-other"
+pass "host a serves the same bytes after a restart"
+
+# 7. The alone mode has no issuer-sync and no other route.
+for path in /native-history/v1/issuer-sync /health /.well-known/openid-configuration; do
+  status="$(http 0 POST "$path" "$WORK/seed.req")"
+  [ "$status" = 404 ] || [ "$status" = 405 ] || fail "$path on the alone host: $status"
+done
+[ "$(http 0 POST /native-history/v1/issuer-sync "$WORK/seed.req")" = 404 ] || fail "issuer-sync must be 404 on the alone host"
+pass "the alone host has no issuer-sync and no provider route"
+
+# 8. The host's own log never holds a source address.
+if grep -hE '127\.0\.0\.1:[0-9]+' "$WORK"/?.log | grep -v 'listening' | grep -q .; then
+  fail "a host log line holds a source address"
+fi
+pass "no host log line holds a source address"
+
+say
+say "$PASSED checks passed."
+say "WAITS FOR STAGE 2: wallet setup and publish, freshness, evidence publication,"
+say "former hosts, and the provider run (stale-state, issuer-sync, approved) over HTTP."
