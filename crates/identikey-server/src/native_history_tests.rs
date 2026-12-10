@@ -398,7 +398,6 @@ fn same(a: &[Signed], b: &[Signed]) -> bool {
 #[tokio::test]
 async fn flag_off_is_404_everywhere_and_a_wrong_value_fails_boot() {
     assert!(!flag_from_env(None).unwrap());
-    assert!(!flag_from_env(Some("")).unwrap());
     assert!(flag_from_env(Some("1")).unwrap());
     assert!(flag_from_env(Some("true")).is_err());
     assert!(flag_from_env(Some("0")).is_err());
@@ -649,16 +648,10 @@ async fn not_served_equals_unknown(pool: PgPool) {
             id.chain.last().unwrap().clone(),
         ]
     };
-    // State 1: a host that has never seen the XID, with a closed pool.
-    // An answer that needed any statement would fail here.
+    // State 1: a host that has never seen the XID. Its pool is open here;
+    // the closed-pool run that shows no statement is made is further down.
     let never = host(&pool, Some(BASE_A)).await;
     let reference: Vec<_> = {
-        let closed = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap();
-        closed.close().await;
-        let dead = NativeHistory::boot(pool.clone(), Config::from_values(Some(BASE_A), None).unwrap(), loose(), None)
-            .await
-            .unwrap();
-        drop(dead);
         let mut out = Vec::new();
         for probe in probes(&id) {
             out.push(post(&never.app, &id, &probe, Some(&id.doc)).await.shape());
@@ -934,7 +927,7 @@ async fn document_bytes_are_stored_only_under_the_head_that_commits_to_them(pool
         identikey_keys::native_authority::DocumentPut::NotCommitted
     );
     assert!(sqlx::query("DELETE FROM native_history_documents").execute(&pool).await.is_err());
-    assert!(sqlx::query("DELETE FROM native_history_declared").execute(&pool).await.is_err());
+    assert!(sqlx::query("DELETE FROM native_history_served").execute(&pool).await.is_err());
 }
 
 // ---------------------------------------------------------------------
@@ -1261,17 +1254,34 @@ async fn provider(pool: &PgPool) -> Provided {
     let keys = KeysStore::from_pool(pool.clone());
     let salt = PairwiseSalt::from_hex(&"ab".repeat(32)).unwrap();
     let oidc = Arc::new(Provider::generate(ISSUER, salt).unwrap());
+    let accounts = Arc::new(crate::account::AccountSessions::default());
     let native = NativeApproval {
-        store: keys,
+        store: keys.clone(),
         provider: Arc::clone(&oidc),
-        accounts: Arc::new(crate::account::AccountSessions::default()),
+        accounts: Arc::clone(&accounts),
         issuer: ISSUER.to_string(),
         now_override: Arc::new(AtomicU64::new(0)),
         fail_issue: Arc::new(AtomicBool::new(false)),
     };
     // The provider has no base: issuer-sync is its only way in.
     let host = host_with(pool, None, loose(), Some(approval_proof(pool.clone(), ISSUER.to_string()))).await;
-    let app = with_native_history(native.router(), Some(host.svc.clone()));
+    // The whole OP router, as `main` mounts it, so `/account` here is the
+    // real route with its session cookie and its policy header.
+    let webauthn = crate::parse_webauthn_config(Some("localhost"), Some(ISSUER)).unwrap();
+    let op = crate::native_approval::with_native_approval(
+        crate::router_with_keyring(
+            keys,
+            oidc,
+            false,
+            webauthn,
+            accounts,
+            Arc::new(crate::ManagedKeyring::single("test", [0x6d; 32])),
+            None,
+            true,
+        ),
+        Some(native.clone()),
+    );
+    let app = with_native_history(op, Some(host.svc.clone()));
     Provided {
         app,
         svc: host.svc,
@@ -1282,6 +1292,9 @@ async fn provider(pool: &PgPool) -> Provided {
 struct Session {
     tkt: String,
     secret: String,
+    /// The browser's half: the request id and its cookie.
+    req: String,
+    cookie: String,
     transcript: ApprovalTranscript,
     sig: Vec<u8>,
 }
@@ -1394,6 +1407,8 @@ async fn attached(world: &Provided, xid: [u8; 32], ast: [u8; 32], device: &[u8; 
     Session {
         tkt,
         secret,
+        req,
+        cookie,
         transcript,
         sig,
     }
@@ -1470,7 +1485,11 @@ async fn stale_state_then_synced_then_approved(pool: PgPool) {
     assert_eq!(store.status(&id.xid).await.unwrap().unwrap().head_digest, Some(id.head()));
     // It stored no document, made no marker, and serves nothing.
     assert_eq!(store.document(&id.xid, &sha256(&id.doc)).await.unwrap(), None);
-    assert!(store.declared().await.unwrap().is_empty());
+    let markers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM native_history_served")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(markers, 0);
     assert_eq!(get(&world.app, &id).await.status, StatusCode::NOT_FOUND);
     assert_eq!(post(&world.app, &id, &id.chain[0], None).await.outcome(), "refused:not-linked");
     // The same approval, sent again, is accepted.
@@ -1675,10 +1694,9 @@ async fn issuer_sync_load_refusals_and_a_fake_proof(pool: PgPool) {
 
 /// Design 4.5: record text is chosen by whoever holds the identity's keys.
 /// A head with markup in an operational entry reaches the provider through
-/// issuer-sync, the identity signs in, and the account page shows none of
-/// it as markup. This reads the page the `/account` route serves for a
-/// native session (`native_account_html`); the route adds the policy
-/// header, which quf.8's own tests cover.
+/// issuer-sync, the identity signs in, and the real `/account` route, asked
+/// with the session cookie, shows none of it as markup and carries a policy
+/// that allows no script.
 #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
 async fn hostile_record_text_does_not_reach_the_account_page(pool: PgPool) {
     const HOSTILE: &str = "<script src=//ab.cd></script>";
@@ -1695,14 +1713,1011 @@ async fn hostile_record_text_does_not_reach_the_account_page(pool: PgPool) {
     assert_eq!(sync(&world, &session, &id.chain).await.outcome(), "synced");
     let (status, answer) = approve(&world, &session).await;
     assert_eq!((status, answer["state"].as_str()), (StatusCode::OK, Some("approved")), "{answer}");
+    // The browser finishes the sign-in and gets the account cookie.
+    let body = serde_json::json!({ "req": session.req });
+    let (status, done, account_cookie) = json(
+        &world.app,
+        json_post("/native-approval/complete", body.clone())
+            .header("cookie", &session.cookie)
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert!(!account_cookie.is_empty());
 
-    let store = identikey_keys::KeysStore::from_pool(pool.clone());
-    let page = crate::native_approval::native_account_html(&store, Xid::from_bytes(id.xid))
-        .await
-        .expect("the identity is active at the provider");
-    assert!(page.contains("&lt;script"), "the entry is shown, escaped: {page}");
-    assert!(!page.contains("<script"), "{page}");
-    assert!(!page.contains(HOSTILE), "{page}");
+    let page = send(
+        &world.app,
+        Request::builder()
+            .uri("/account")
+            .header("cookie", &account_cookie)
+            .body(Body::empty())
+            .unwrap(),
+        [10, 0, 0, 1],
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK);
+    let csp = page.headers["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("default-src 'none'"), "{csp}");
+    assert!(!csp.contains("script-src"), "no script source is allowed: {csp}");
+    let html = String::from_utf8(page.body.clone()).unwrap();
+    assert!(html.contains("&lt;script"), "the entry is shown, escaped: {html}");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(!html.contains(HOSTILE), "{html}");
+    // Without the cookie the route shows nothing of the identity.
+    let anon = send(
+        &world.app,
+        Request::builder().uri("/account").body(Body::empty()).unwrap(),
+        [10, 0, 0, 1],
+    )
+    .await;
+    assert_eq!(anon.status, StatusCode::UNAUTHORIZED);
+    assert!(!String::from_utf8_lossy(&anon.body).contains("script"));
     // No service log line holds text from the record.
     assert!(world.svc.lines().iter().all(|l| !l.contains("script")));
+}
+
+// ---------------------------------------------------------------------
+// Review 2026-12-10, B1 to B8
+// ---------------------------------------------------------------------
+
+async fn record_rows(pool: &PgPool, xid: &[u8; 32]) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM native_authority_records WHERE xid = $1")
+        .bind(xid.as_slice())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// B6. Exactly `1` enables. Every other set value stops the boot, and so
+/// does a base or a limit that is set and not valid. Nothing is trimmed.
+#[test]
+fn settings_are_taken_as_written() {
+    assert!(!flag_from_env(None).unwrap());
+    assert!(flag_from_env(Some("1")).unwrap());
+    for wrong in ["", " ", " 1", "1 ", "1\n", "\t1", "01", "true", "yes", "0", "on"] {
+        assert!(flag_from_env(Some(wrong)).is_err(), "flag {wrong:?}");
+    }
+    assert_eq!(Config::from_values(None, None).unwrap().base, None);
+    assert_eq!(
+        Config::from_values(Some(BASE_A), None).unwrap().base.as_deref(),
+        Some(BASE_A)
+    );
+    for wrong in [
+        "",
+        " ",
+        " https://host-a.example",
+        "https://host-a.example ",
+        "https://host-a.example\n",
+        "host-a.example",
+        "http://host-a.example",
+        "https://localhost",
+        "https://10.0.0.1",
+    ] {
+        assert!(Config::from_values(Some(wrong), None).is_err(), "base {wrong:?}");
+    }
+    for wrong in ["", " true", "TRUE", "yes"] {
+        assert!(Config::from_values(None, Some(wrong)).is_err(), "sound {wrong:?}");
+    }
+    // Limits: the defaults unless set, and then by name.
+    let defaults = Limits::from_spec(None).unwrap();
+    assert_eq!((defaults.evidence_held, defaults.post_body), (64, 94_208));
+    let set = Limits::from_spec(Some("evidence_held=8,writes_per_minute=5,queue_wait_ms=1500,cache_mib=16")).unwrap();
+    assert_eq!(set.evidence_held, 8);
+    assert_eq!(set.writes.0, 5.0);
+    assert_eq!(set.writes.1, defaults.writes.1);
+    assert_eq!(set.queue_wait, Duration::from_millis(1_500));
+    assert_eq!(set.cache_bytes, 16 * 1024 * 1024);
+    for wrong in ["", "evidence_held", "evidence_held=", "evidence_held=x", "nope=1", "trial_workers=0", "evidence_held=8,", " evidence_held=8", "evidence_held=-1"] {
+        assert!(Limits::from_spec(Some(wrong)).is_err(), "limits {wrong:?}");
+    }
+}
+
+/// B4, item 12. The declared-host boundary, written out by hand. Every
+/// row is a rule of the standard's section 3 and not what a URL parser
+/// happens to accept.
+#[test]
+fn declared_uri_boundaries_by_hand() {
+    let label63 = "a".repeat(63);
+    let label64 = "a".repeat(64);
+    let ok: Vec<(String, String)> = vec![
+        ("HTTPS://host-a.example".into(), "https://host-a.example".into()),
+        ("https://HOST-A.EXAMPLE:443/".into(), "https://host-a.example".into()),
+        ("https://host-a.example:65535".into(), "https://host-a.example:65535".into()),
+        ("https://xn--nxasmq6b.example".into(), "https://xn--nxasmq6b.example".into()),
+        ("https://a.b".into(), "https://a.b".into()),
+        ("https://1a.example".into(), "https://1a.example".into()),
+        (format!("https://{label63}.example"), format!("https://{label63}.example")),
+        ("https://host-a.example/Path/x".into(), "https://host-a.example/Path/x".into()),
+    ];
+    for (uri, want) in &ok {
+        assert_eq!(declared_uri(uri).as_deref(), Ok(want.as_str()), "{uri}");
+    }
+    let refused: Vec<(String, &str)> = vec![
+        (format!("https://{label64}.example"), "host"),
+        ("https://host-a.example.".into(), "host"),
+        ("https://-a.example".into(), "host"),
+        ("https://a-.example".into(), "host"),
+        ("https://host_a.example".into(), "host"),
+        ("https://a..example".into(), "host"),
+        ("https://host%2da.example".into(), "host"),
+        ("https://sub.localhost".into(), "host"),
+        ("https://LOCALHOST".into(), "host"),
+        ("https://1.2.3.4".into(), "host"),
+        ("https://123.456".into(), "host"),
+        ("https://[2001:db8::1]".into(), "host"),
+        ("https://".into(), "syntax"),
+        ("https://host-a.example:65536".into(), "syntax"),
+        ("https://host-a.example:x".into(), "syntax"),
+        ("https://host-a.example//a".into(), "syntax"),
+        ("https://host-a.example/a\\b".into(), "syntax"),
+        ("https://h\u{f6}st.example".into(), "syntax"),
+        ("https://host-a.example/\u{e9}".into(), "syntax"),
+        ("https://host-a.example/a\tb".into(), "syntax"),
+        ("https://user:pw@host-a.example".into(), "userinfo"),
+        ("https://host-a.example/a?".into(), "query"),
+        ("https://host-a.example/#".into(), "fragment"),
+        ("https://host-a.example/a/%2E%2E".into(), "dot-segment"),
+        ("https://host-a.example/a/.".into(), "dot-segment"),
+        ("ftp://host-a.example".into(), "scheme"),
+        ("https:/host-a.example".into(), "scheme"),
+    ];
+    for (uri, why) in &refused {
+        assert_eq!(declared_uri(uri), Err(*why), "{uri}");
+    }
+    let host253 = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(61));
+    assert_eq!(host253.len(), 253);
+    // 8 bytes of scheme and 253 of host is over the 255 the URI may have.
+    assert_eq!(declared_uri(&format!("https://{host253}")), Err("too-long"));
+    // The compared form is what two entries are told apart by.
+    assert_eq!(
+        declared_set(&["https://host-a.example", "https://HOST-A.example:443/x"]),
+        Err("duplicate-host")
+    );
+    assert_eq!(
+        declared_set(&["https://host-a.example", "https://host-a.example:8443"]),
+        Err("duplicate-host")
+    );
+}
+
+/// B1. A marker belongs to the base it was proved for. The same database
+/// under another base serves none of the old identities, and under the
+/// first base again serves them all. An identity that later stops naming
+/// a host is still served there.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn a_marker_belongs_to_the_base_it_was_proved_for(pool: PgPool) {
+    let mut id = Ident::new(1, &[BASE_A, BASE_B]);
+    id.extend(1);
+    let stranger = Ident::new(9, &[BASE_A, BASE_B]);
+    let a = host(&pool, Some(BASE_A)).await;
+    assert_eq!(put(&a.app, &id).await.outcome(), "seeded");
+    assert_eq!(get(&a.app, &id).await.status, StatusCode::OK);
+    let served = get(&a.app, &id).await.body;
+
+    // The operator changes the base to C. The identity never named C.
+    let c = host(&pool, Some(BASE_C)).await;
+    assert_eq!(get(&c.app, &id).await.shape(), get(&c.app, &stranger).await.shape());
+    assert_eq!(get(&c.app, &id).await.status, StatusCode::NOT_FOUND);
+    let probe = post(&c.app, &id, &id.chain[1], None).await;
+    assert_eq!(probe.outcome(), "refused:not-linked");
+    let mut unknown = post(&c.app, &stranger, &stranger.chain[0], None).await;
+    unknown.headers.remove("date");
+    assert_eq!(probe.status, unknown.status);
+    assert_eq!(probe.body, unknown.body);
+    // A seed there is refused from the request alone: the document does
+    // not name C.
+    assert_eq!(put(&c.app, &id).await.outcome(), "refused:not-declared");
+    assert_eq!(c.svc.ingest_calls(), 0);
+
+    // A database restored under B: the document names B, and that still
+    // has to be proved to B by a seed. Until then B serves nothing.
+    let b = host(&pool, Some(BASE_B)).await;
+    assert_eq!(get(&b.app, &id).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(post(&b.app, &id, &id.chain[1], None).await.outcome(), "refused:not-linked");
+    assert_eq!(put(&b.app, &id).await.outcome(), "seeded");
+    assert_eq!(get(&b.app, &id).await.body, served);
+    // No host with no base serves anything.
+    let none = host(&pool, None).await;
+    assert_eq!(get(&none.app, &id).await.status, StatusCode::NOT_FOUND);
+
+    // Back under A, after a restart: served, the same bytes.
+    let again = host(&pool, Some(BASE_A)).await;
+    assert_eq!(get(&again.app, &id).await.body, served);
+    // The identity moves to B and C. A keeps serving it, also after a restart.
+    let moved = document(&id.xid, &[BASE_B, BASE_C]);
+    let next = id.next(&moved);
+    assert_eq!(post(&again.app, &id, &next, Some(&moved)).await.outcome(), "accepted");
+    let later = host(&pool, Some(BASE_A)).await;
+    let bundle = bundle_of(&get(&later.app, &id).await);
+    assert_eq!(bundle.chain.len(), 3);
+    assert_eq!(bundle.document.as_deref(), Some(moved.as_slice()));
+    // One marker row for each base it was proved to, and no other.
+    let rows: Vec<String> = sqlx::query_scalar("SELECT base FROM native_history_served ORDER BY base")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, vec![BASE_A.to_string(), BASE_B.to_string()]);
+    // C learns of it only now that a document names C and is seeded there.
+    id.chain.push(next);
+    id.doc = moved;
+    let c = host(&pool, Some(BASE_C)).await;
+    assert_eq!(get(&c.app, &id).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(put(&c.app, &id).await.outcome(), "seeded");
+    assert_eq!(get(&c.app, &id).await.status, StatusCode::OK);
+}
+
+/// B2. A host with chain 1..n and a handoff at n + 1 has no chain record
+/// at n + 1. A verified seed whose record n + 1 is a different record is
+/// evidence there, and is charged as evidence before it is written.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn a_seed_rival_of_a_handoff_is_charged_as_evidence(pool: PgPool) {
+    let hour = Duration::from_secs(3_600);
+    let mut id = Ident::new(1, &[BASE_A, BASE_B]);
+    id.extend(1);
+    let seed_with = |salt: u8| {
+        let mut bundle = id.bundle();
+        let rival = id.rival(3, salt);
+        bundle.head = rival.digest();
+        bundle.chain.push(rival);
+        bundle.to_bytes()
+    };
+    // Default cap of 64, no rate, so the cap is what is met.
+    let open = host(&pool, Some(BASE_A)).await;
+    assert_eq!(put(&open.app, &id).await.outcome(), "seeded");
+    let bye = handoff(&id.control, 3, id.head());
+    assert_eq!(post(&open.app, &id, &bye, None).await.outcome(), "superseded");
+    for salt in 0..64u8 {
+        let answer = call(&open.app, "PUT", &id.path(), seed_with(salt)).await;
+        let want = if salt == 0 { "conflict" } else { "retained" };
+        assert_eq!(answer.outcome(), want, "rival {salt}");
+    }
+    let store = NativeAuthority::new(pool.clone());
+    assert_eq!(store.status(&id.xid).await.unwrap().unwrap().evidence_count, 64);
+    let (rows, calls) = (record_rows(&pool, &id.xid).await, open.svc.ingest_calls());
+    let full = call(&open.app, "PUT", &id.path(), seed_with(200)).await;
+    assert_eq!((full.status, full.outcome()), (StatusCode::CONFLICT, "refused:evidence-full".into()));
+    assert_eq!(record_rows(&pool, &id.xid).await, rows, "the 65th rival wrote nothing");
+    assert_eq!(open.svc.ingest_calls(), calls, "and never reached the store");
+    // The same through POST, for comparison: one rule for both routes.
+    let by_post = post(&open.app, &id, &id.rival(3, 201), None).await;
+    assert_eq!(by_post.outcome(), "refused:evidence-full");
+
+    // The rate for one XID, on a second identity: one rival an hour.
+    let mut two = Ident::new(2, &[BASE_A, BASE_B]);
+    two.extend(1);
+    let rated = host_with(&pool, Some(BASE_A), Limits { evidence: (1.0, 1.0, hour), ..loose() }, None).await;
+    assert_eq!(put(&rated.app, &two).await.outcome(), "seeded");
+    let bye = handoff(&two.control, 3, two.head());
+    assert_eq!(post(&rated.app, &two, &bye, None).await.outcome(), "superseded");
+    let seed_two = |salt: u8| {
+        let mut bundle = two.bundle();
+        let rival = two.rival(3, salt);
+        bundle.head = rival.digest();
+        bundle.chain.push(rival);
+        bundle.to_bytes()
+    };
+    assert_eq!(call(&rated.app, "PUT", &two.path(), seed_two(1)).await.outcome(), "conflict");
+    let (rows, calls) = (record_rows(&pool, &two.xid).await, rated.svc.ingest_calls());
+    let over = call(&rated.app, "PUT", &two.path(), seed_two(2)).await;
+    assert_eq!((over.status, over.outcome()), (StatusCode::TOO_MANY_REQUESTS, "refused:rate".into()));
+    assert!(over.headers.contains_key("retry-after"));
+    assert_eq!(record_rows(&pool, &two.xid).await, rows);
+    assert_eq!(rated.svc.ingest_calls(), calls);
+
+    // The rate for the whole host, on a third identity.
+    let mut three = Ident::new(3, &[BASE_A, BASE_B]);
+    three.extend(1);
+    let tight = host_with(&pool, Some(BASE_A), Limits { evidence_host: (1.0, 0.0, hour), ..loose() }, None).await;
+    assert_eq!(put(&tight.app, &three).await.outcome(), "seeded");
+    let bye = handoff(&three.control, 3, three.head());
+    assert_eq!(post(&tight.app, &three, &bye, None).await.outcome(), "superseded");
+    let mut bundle = three.bundle();
+    let rival = three.rival(3, 1);
+    bundle.head = rival.digest();
+    bundle.chain.push(rival);
+    let rows = record_rows(&pool, &three.xid).await;
+    let over = call(&tight.app, "PUT", &three.path(), bundle.to_bytes()).await;
+    assert_eq!((over.status, over.outcome()), (StatusCode::SERVICE_UNAVAILABLE, "refused:busy".into()));
+    assert_eq!(record_rows(&pool, &three.xid).await, rows);
+}
+
+// Hand encoding, so a body can break the rules the encoder keeps.
+fn cbor_head(major: u8, n: usize) -> Vec<u8> {
+    let m = major << 5;
+    match n {
+        0..=23 => vec![m | n as u8],
+        24..=0xff => vec![m | 24, n as u8],
+        0x100..=0xffff => {
+            let mut out = vec![m | 25];
+            out.extend_from_slice(&(n as u16).to_be_bytes());
+            out
+        }
+        _ => {
+            let mut out = vec![m | 26];
+            out.extend_from_slice(&(n as u32).to_be_bytes());
+            out
+        }
+    }
+}
+
+fn cbor_text(text: &str) -> Vec<u8> {
+    let mut out = cbor_head(3, text.len());
+    out.extend_from_slice(text.as_bytes());
+    out
+}
+
+fn cbor_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut out = cbor_head(2, bytes.len());
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// A map with exactly these entries in exactly this order. The values are
+/// already encoded.
+fn cbor_map(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut out = cbor_head(5, entries.len());
+    for (key, value) in entries {
+        out.extend_from_slice(&cbor_text(key));
+        out.extend_from_slice(value);
+    }
+    out
+}
+
+fn cbor_array(items: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = cbor_head(4, items.len());
+    for item in items {
+        out.extend_from_slice(item);
+    }
+    out
+}
+
+fn signed_by_hand(rec: &Signed) -> Vec<u8> {
+    let sigs: Vec<Vec<u8>> = rec
+        .sigs
+        .iter()
+        .map(|s| cbor_map(&[("alg", cbor_text(&s.alg)), ("sig", cbor_bytes(&s.sig))]))
+        .collect();
+    cbor_map(&[("sigs", cbor_array(&sigs)), ("record", cbor_bytes(&rec.record))])
+}
+
+/// B3. A map has no key twice, at any depth, also when the two values are
+/// equal. Hand-encoded bodies for POST, PUT and issuer-sync. Each is
+/// refused before any proof or store work.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn a_repeated_map_key_is_refused_before_any_work(pool: PgPool) {
+    let mut id = Ident::new(1, &[BASE_A, BASE_B]);
+    id.extend(1);
+    let host = host(&pool, Some(BASE_A)).await;
+    assert_eq!(put(&host.app, &id).await.outcome(), "seeded");
+    let next = id.next(&id.doc);
+    let other = id.rival(3, 4);
+    let records = format!("{}/records", id.path());
+    let entry = signed_by_hand(&next);
+    let sig = &next.sigs[0];
+    let sig_map = cbor_map(&[("alg", cbor_text(&sig.alg)), ("sig", cbor_bytes(&sig.sig))]);
+
+    // The hand encoder agrees with the host's on a good body, so the
+    // refusals below are for the repeated key and nothing else.
+    let good = cbor_map(&[("entry", entry.clone())]);
+    assert_eq!(good, post_body(&next, None));
+    assert_eq!(Value::canonical(&good).map(|v| v.to_bytes()), Some(good.clone()));
+
+    let calls = host.svc.ingest_calls();
+    let before = get(&host.app, &id).await.body;
+    let posts: Vec<(&str, Vec<u8>)> = vec![
+        ("entry twice, equal", cbor_map(&[("entry", entry.clone()), ("entry", entry.clone())])),
+        ("entry twice, different", cbor_map(&[("entry", entry.clone()), ("entry", signed_by_hand(&other))])),
+        (
+            "document twice, equal",
+            cbor_map(&[("entry", entry.clone()), ("document", cbor_bytes(&id.doc)), ("document", cbor_bytes(&id.doc))]),
+        ),
+        (
+            "sigs twice inside the signed record",
+            cbor_map(&[(
+                "entry",
+                cbor_map(&[
+                    ("sigs", cbor_array(&[sig_map.clone()])),
+                    ("sigs", cbor_array(&[sig_map.clone()])),
+                    ("record", cbor_bytes(&next.record)),
+                ]),
+            )]),
+        ),
+        (
+            "record twice, different",
+            cbor_map(&[(
+                "entry",
+                cbor_map(&[
+                    ("sigs", cbor_array(&[sig_map.clone()])),
+                    ("record", cbor_bytes(&next.record)),
+                    ("record", cbor_bytes(&other.record)),
+                ]),
+            )]),
+        ),
+        (
+            "alg twice inside a signature",
+            cbor_map(&[(
+                "entry",
+                cbor_map(&[
+                    (
+                        "sigs",
+                        cbor_array(&[cbor_map(&[
+                            ("alg", cbor_text(&sig.alg)),
+                            ("alg", cbor_text(&sig.alg)),
+                            ("sig", cbor_bytes(&sig.sig)),
+                        ])]),
+                    ),
+                    ("record", cbor_bytes(&next.record)),
+                ]),
+            )]),
+        ),
+    ];
+    for (name, body) in &posts {
+        assert_eq!(Value::canonical(body), None, "{name}");
+        let answer = call(&host.app, "POST", &records, body.clone()).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{name}");
+        assert!(answer.body.is_empty(), "{name}");
+    }
+    // A repeated key inside the record's own bytes: the verifier's parser
+    // would refuse it, and the parse stage says so from the bytes alone.
+    let mut inner = next.clone();
+    inner.record = cbor_map(&[("v", vec![0x02]), ("v", vec![0x02])]);
+    let answer = call(&host.app, "POST", &records, post_body(&inner, None)).await;
+    assert_eq!((answer.status, answer.outcome()), (StatusCode::UNPROCESSABLE_ENTITY, "rejected:malformed".into()));
+
+    // PUT: the bundle's own map, and a signed record inside it.
+    let chain: Vec<Vec<u8>> = id.chain.iter().map(signed_by_hand).collect();
+    let bundle_with = |head_twice: bool, chain: Vec<Vec<u8>>| {
+        let mut entries = vec![("xid", cbor_bytes(&id.xid)), ("head", cbor_bytes(&id.head()))];
+        if head_twice {
+            entries.push(("head", cbor_bytes(&id.head())));
+        }
+        entries.extend([
+            ("chain", cbor_array(&chain)),
+            ("other", cbor_array(&[])),
+            ("format", cbor_text("identikey-native-history/1")),
+            ("document", cbor_bytes(&id.doc)),
+        ]);
+        cbor_map(&entries)
+    };
+    assert_eq!(bundle_with(false, chain.clone()), id.bundle().to_bytes(), "the hand encoder is right");
+    let fresh = Ident::new(1, &[BASE_A, BASE_B]);
+    let _ = fresh;
+    let twice = call(&host.app, "PUT", &id.path(), bundle_with(true, chain.clone())).await;
+    assert_eq!(twice.status, StatusCode::BAD_REQUEST);
+    let mut nested = chain.clone();
+    nested[1] = cbor_map(&[
+        ("sigs", cbor_array(&[sig_map.clone()])),
+        ("record", cbor_bytes(&id.chain[1].record)),
+        ("record", cbor_bytes(&id.chain[1].record)),
+    ]);
+    let twice = call(&host.app, "PUT", &id.path(), bundle_with(false, nested)).await;
+    assert_eq!(twice.status, StatusCode::BAD_REQUEST);
+
+    assert_eq!(host.svc.ingest_calls(), calls, "no body above reached the store");
+    assert_eq!(get(&host.app, &id).await.body, before);
+
+    // Issuer-sync: `not-synced`, and the proof was never asked.
+    let asked = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&asked);
+    let proof: TicketProof = Arc::new(move |_request: ProofRequest| {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move { None })
+    });
+    let prov = host_with(&pool, None, loose(), Some(proof)).await;
+    let sync_chain = cbor_array(&chain);
+    let bodies: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "tkt twice, equal",
+            cbor_map(&[
+                ("sig", cbor_bytes(&[1; 64])),
+                ("tkt", cbor_bytes(&[2; 16])),
+                ("tkt", cbor_bytes(&[2; 16])),
+                ("chain", sync_chain.clone()),
+                ("transcript", cbor_bytes(&[3; 40])),
+            ]),
+        ),
+        (
+            "tkt twice, different",
+            cbor_map(&[
+                ("sig", cbor_bytes(&[1; 64])),
+                ("tkt", cbor_bytes(&[2; 16])),
+                ("tkt", cbor_bytes(&[4; 16])),
+                ("chain", sync_chain.clone()),
+                ("transcript", cbor_bytes(&[3; 40])),
+            ]),
+        ),
+        (
+            "a signed record with record twice",
+            cbor_map(&[
+                ("sig", cbor_bytes(&[1; 64])),
+                ("tkt", cbor_bytes(&[2; 16])),
+                (
+                    "chain",
+                    cbor_array(&[cbor_map(&[
+                        ("sigs", cbor_array(&[sig_map.clone()])),
+                        ("record", cbor_bytes(&id.chain[0].record)),
+                        ("record", cbor_bytes(&id.chain[0].record)),
+                    ])]),
+                ),
+                ("transcript", cbor_bytes(&[3; 40])),
+            ]),
+        ),
+    ];
+    let reference = Value::Map(vec![("outcome".into(), Value::Text("not-synced".into()))]).to_bytes();
+    for (name, body) in bodies {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/native-history/v1/issuer-sync")
+            .header("authorization", format!("Bearer {}", URL_SAFE_NO_PAD.encode([5u8; 32])))
+            .body(Body::from(body))
+            .unwrap();
+        let answer = send(&prov.app, req, [10, 0, 0, 1]).await;
+        assert_eq!((answer.status, &answer.body), (StatusCode::CONFLICT, &reference), "{name}");
+    }
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "the proof was never asked");
+    assert_eq!(prov.svc.ingest_calls(), 0);
+    // The same body without the repeat does reach the proof.
+    let good = cbor_map(&[
+        ("sig", cbor_bytes(&[1; 64])),
+        ("tkt", cbor_bytes(&[2; 16])),
+        ("chain", sync_chain),
+        ("transcript", cbor_bytes(&[3; 40])),
+    ]);
+    assert_eq!(good, sync_body(&[2; 16], &[3; 40], &[1; 64], &id.chain));
+    let req = Request::builder()
+        .method("POST")
+        .uri("/native-history/v1/issuer-sync")
+        .header("authorization", format!("Bearer {}", URL_SAFE_NO_PAD.encode([5u8; 32])))
+        .body(Body::from(good))
+        .unwrap();
+    assert_eq!(send(&prov.app, req, [10, 0, 0, 1]).await.body, reference);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// B5. A sync that fails in the store on its second missing record stores
+/// nothing, and its answer is the one `not-synced`: the same status and
+/// body as every other failure, never 500.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn a_sync_that_fails_in_the_store_writes_nothing_and_says_not_synced(pool: PgPool) {
+    let world = provider(&pool).await;
+    let mut id = Ident::new(1, &[BASE_A, BASE_B]);
+    id.extend(3);
+    let reference = Value::Map(vec![("outcome".into(), Value::Text("not-synced".into()))]).to_bytes();
+    let all_rows = || async {
+        let records: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM native_authority_records")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let heads: Vec<String> = sqlx::query_scalar("SELECT row_to_json(h)::text FROM native_authority_heads h ORDER BY xid")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let enrolled: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM authority_enrollments")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        (records, heads, enrolled)
+    };
+    sqlx::raw_sql(
+        "CREATE FUNCTION test_fail_at(n bigint) RETURNS void LANGUAGE sql AS 'SELECT 1';
+         CREATE TABLE test_fail (seq bigint);
+         CREATE FUNCTION test_fail_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF EXISTS (SELECT 1 FROM test_fail WHERE seq = NEW.seq) THEN
+                 RAISE EXCEPTION 'injected';
+             END IF;
+             RETURN NEW;
+         END; $$;
+         CREATE TRIGGER test_fail_insert BEFORE INSERT ON native_authority_records
+             FOR EACH ROW EXECUTE FUNCTION test_fail_insert();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // The provider holds nothing. The second of four missing records fails.
+    sqlx::query("INSERT INTO test_fail VALUES (2)").execute(&pool).await.unwrap();
+    let before = all_rows().await;
+    assert_eq!(before.0, 0);
+    let session = attached(&world, id.xid, id.head(), &id.device).await;
+    let approvals = approval_rows(&world.pool).await;
+    let failed = sync(&world, &session, &id.chain).await;
+    assert_eq!((failed.status, &failed.body), (StatusCode::CONFLICT, &reference), "never 500");
+    assert_eq!(all_rows().await, before, "not the first record, not a head, not the enrollment");
+    assert_eq!(approval_rows(&world.pool).await, approvals);
+
+    // The provider holds a prefix of two. The second of the two missing
+    // records (sequence 4) fails: the provider stays at 2, not at 3.
+    sqlx::query("DELETE FROM test_fail").execute(&pool).await.unwrap();
+    for rec in &id.chain[..2] {
+        ingest(&pool, rec).await;
+    }
+    sqlx::query("INSERT INTO test_fail VALUES (4)").execute(&pool).await.unwrap();
+    let before = all_rows().await;
+    let session = attached(&world, id.xid, id.head(), &id.device).await;
+    let failed = sync(&world, &session, &id.chain).await;
+    assert_eq!((failed.status, &failed.body), (StatusCode::CONFLICT, &reference));
+    assert_eq!(all_rows().await, before, "no intermediate head");
+    let store = NativeAuthority::new(pool.clone());
+    assert_eq!(store.status(&id.xid).await.unwrap().unwrap().head_seq, 2);
+    // The approval for the head the wallet signed is still stale: the
+    // provider did not move.
+    let (status, answer) = approve(&world, &session).await;
+    assert_eq!((status, answer["error"].as_str()), (StatusCode::CONFLICT, Some("stale-state")), "{answer}");
+
+    // The head lock held by another writer: the same answer, nothing stored.
+    sqlx::query("DELETE FROM test_fail").execute(&pool).await.unwrap();
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM native_authority_heads WHERE xid = $1 FOR UPDATE")
+        .bind(id.xid.as_slice())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let session = attached(&world, id.xid, id.head(), &id.device).await;
+    let busy = sync(&world, &session, &id.chain).await;
+    assert_eq!((busy.status, &busy.body), (StatusCode::CONFLICT, &reference));
+    held.rollback().await.unwrap();
+    assert_eq!(all_rows().await, before);
+
+    // With the faults gone, a new ticket brings the provider to the head.
+    let session = attached(&world, id.xid, id.head(), &id.device).await;
+    assert_eq!(sync(&world, &session, &id.chain).await.outcome(), "synced");
+    assert_eq!(store.status(&id.xid).await.unwrap().unwrap().head_digest, Some(id.head()));
+    let (status, answer) = approve(&world, &session).await;
+    assert_eq!((status, answer["state"].as_str()), (StatusCode::OK, Some("approved")), "{answer}");
+}
+
+fn windowed(alg: &str, key: &[u8], privileges: &[&str], not_before: Option<u64>, not_after: Option<u64>) -> Value {
+    let Value::Map(mut map) = op(alg, key, privileges) else {
+        unreachable!()
+    };
+    if let Some(t) = not_before {
+        map.push(("not_before".into(), Value::Uint(t)));
+    }
+    if let Some(t) = not_after {
+        map.push(("not_after".into(), Value::Uint(t)));
+    }
+    Value::Map(map)
+}
+
+/// B8. The rules of design 4.6 the first tests did not reach, each with a
+/// live ticket and the real proof, and each with the store unchanged:
+/// an expired request, a ticket that was never attached, a request that
+/// is already finished, the key's window at both edges, a key without
+/// `auth`, and a pin.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn the_remaining_sync_rules_each_leave_the_store_alone(pool: PgPool) {
+    let world = provider(&pool).await;
+    let store = NativeAuthority::new(pool.clone());
+    let reference = Value::Map(vec![("outcome".into(), Value::Text("not-synced".into()))]).to_bytes();
+    let refused = |name: &'static str, answer: Answer| {
+        assert_eq!((answer.status, &answer.body), (StatusCode::CONFLICT, &reference), "{name}");
+    };
+    let mut id = Ident::new(1, &[BASE_A, BASE_B]);
+    id.extend(1);
+
+    // Step 2: the provider's clock is past the request's `exp`.
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+    world.svc.set_now(s.transcript.expires_at + 1);
+    refused("expired", sync(&world, &s, &id.chain).await);
+    // At `exp` itself the request is still good.
+    world.svc.set_now(s.transcript.expires_at);
+    assert_eq!(sync(&world, &s, &id.chain).await.outcome(), "synced");
+    world.svc.set_now(0);
+    assert_eq!(record_rows(&pool, &id.xid).await, 2);
+
+    // Step 2: a ticket that was minted and never attached.
+    let two = {
+        let mut two = Ident::new(2, &[BASE_A, BASE_B]);
+        two.extend(1);
+        two
+    };
+    let body = serde_json::json!({ "xid": Xid::from_bytes(two.xid).to_string(), "mode": "local" });
+    let (status, minted, _) = json(
+        &world.app,
+        json_post("/native-approval/tickets", body.clone())
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{minted}");
+    let tkt = minted["tkt"].as_str().unwrap().to_string();
+    let secret = minted["app_secret"].as_str().unwrap().to_string();
+    let live = attached(&world, two.xid, two.head(), &two.device).await;
+    let mut transcript = live.transcript.clone();
+    transcript.ticket_id = URL_SAFE_NO_PAD.decode(&tkt).unwrap().try_into().unwrap();
+    let sig = sign_approval(&SoftwareSigner::from_ed25519_seed(two.device), &transcript)
+        .unwrap()
+        .bytes()
+        .to_vec();
+    let unattached = Session {
+        tkt,
+        secret,
+        req: String::new(),
+        cookie: String::new(),
+        transcript,
+        sig,
+    };
+    refused("never attached", sync(&world, &unattached, &two.chain).await);
+    assert_eq!(record_rows(&pool, &two.xid).await, 0);
+    assert_eq!(world.svc.ingest_calls(), 1, "only the first identity's sync reached the store");
+
+    // Step 2: a request that is already finished. The provider holds the
+    // chain, the approval passes and the browser completes; then a sync.
+    let mut three = Ident::new(3, &[BASE_A, BASE_B]);
+    three.extend(1);
+    for rec in &three.chain {
+        ingest(&pool, rec).await;
+    }
+    let s = attached(&world, three.xid, three.head(), &three.device).await;
+    let (status, answer) = approve(&world, &s).await;
+    assert_eq!((status, answer["state"].as_str()), (StatusCode::OK, Some("approved")), "{answer}");
+    let more = three.next(&three.doc);
+    let mut longer = three.chain.clone();
+    longer.push(more);
+    refused("approved, not attached any more", sync(&world, &s, &three.chain).await);
+    let body = serde_json::json!({ "req": s.req });
+    let (status, _, _) = json(
+        &world.app,
+        json_post("/native-approval/complete", body.clone())
+            .header("cookie", &s.cookie)
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    refused("finished", sync(&world, &s, &three.chain).await);
+    assert_eq!(record_rows(&pool, &three.xid).await, 2);
+
+    // Step 5: the key's window. `not_before` ≤ now < `not_after`. The
+    // provider's clock is set to one second, a few seconds from now and so
+    // inside every ticket's life, and each window is built around it.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 5;
+    let cases: Vec<(&'static str, Option<u64>, Option<u64>, bool)> = vec![
+        ("opens now", Some(now), None, true),
+        ("opens in one second", Some(now + 1), None, false),
+        ("closes in one second", None, Some(now + 1), true),
+        ("closes now", None, Some(now), false),
+        ("closed", Some(now - 10), Some(now - 1), false),
+        ("open", Some(now - 10), Some(now + 10), true),
+    ];
+    for (n, (name, nb, na, good)) in cases.into_iter().enumerate() {
+        let mut who = Ident::new(20 + n as u8, &[BASE_A, BASE_B]);
+        let ops = vec![windowed("ed25519", &public(&who.device), &["auth"], nb, na)];
+        who.chain.push(record(&who.control, 2, Some(who.head()), ops, Some(&who.doc)));
+        let s = attached(&world, who.xid, who.head(), &who.device).await;
+        world.svc.set_now(now);
+        let answer = sync(&world, &s, &who.chain).await;
+        world.svc.set_now(0);
+        if good {
+            assert_eq!(answer.outcome(), "synced", "{name}");
+        } else {
+            refused(name, answer);
+            assert_eq!(record_rows(&pool, &who.xid).await, 0, "{name}");
+        }
+    }
+
+    // Step 5: the key is listed and has no `auth`; the key is listed under
+    // another `alg`.
+    for (n, (name, alg, privs)) in [
+        ("no auth privilege", "ed25519", vec!["sign"]),
+        ("another alg, the same bytes", "x-ed25519", vec!["auth"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut who = Ident::new(40 + n as u8, &[BASE_A, BASE_B]);
+        let ops = vec![op(alg, &public(&who.device), &privs)];
+        who.chain.push(record(&who.control, 2, Some(who.head()), ops, Some(&who.doc)));
+        let s = attached(&world, who.xid, who.head(), &who.device).await;
+        refused(name, sync(&world, &s, &who.chain).await);
+        assert_eq!(record_rows(&pool, &who.xid).await, 0, "{name}");
+    }
+
+    // Step 7: a pin. An operator pins an identity before any record is
+    // stored. A sent chain that does not satisfy the pin is refused before
+    // the store is written. One that does satisfy it is refused by the
+    // store, which takes a pinned identity only through its pinned run:
+    // this route has no path to that, and stores nothing.
+    for (n, satisfied) in [(50u8, false), (51u8, true)] {
+        let mut pinned = Ident::new(n, &[BASE_A, BASE_B]);
+        pinned.extend(2);
+        let digest = if satisfied { pinned.chain[1].digest() } else { [0x77; 32] };
+        let pin = store.install_pin(&pinned.xid, 2, &digest).await.unwrap();
+        assert!(matches!(pin.outcome, identikey_keys::native_authority::Outcome::Accepted), "{:?}", pin.outcome);
+        let calls = world.svc.ingest_calls();
+        let s = attached(&world, pinned.xid, pinned.head(), &pinned.device).await;
+        refused("a pinned identity", sync(&world, &s, &pinned.chain).await);
+        assert_eq!(record_rows(&pool, &pinned.xid).await, 0);
+        assert_eq!(world.svc.ingest_calls() > calls, satisfied, "an unsatisfied pin never reaches the store");
+    }
+}
+
+/// The optional remark on seeds: the spacing between two writes for one
+/// XID holds for a seed as for a POST, in both orders. It is not applied
+/// inside one seed, and a seed that has nothing to store is not paced.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn seeds_and_posts_share_one_pace(pool: PgPool) {
+    let limits = Limits { spacing_min: Duration::from_secs(60), ..loose() };
+    let host = host_with(&pool, Some(BASE_A), limits, None).await;
+    let mut id = Ident::new(1, &[BASE_A, BASE_B]);
+    id.extend(2);
+    // Three records in one seed: no spacing between them.
+    assert_eq!(put(&host.app, &id).await.outcome(), "seeded");
+    // A POST right after the seed waits.
+    let next = id.next(&id.doc);
+    let paced = post(&host.app, &id, &next, None).await;
+    assert_eq!((paced.status, paced.outcome()), (StatusCode::TOO_MANY_REQUESTS, "refused:xid-busy".into()));
+    let wait: u64 = paced.headers["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!((1..=60).contains(&wait), "{wait}");
+    // A longer seed right after waits too, and stores nothing.
+    let mut longer = id.bundle();
+    longer.head = next.digest();
+    longer.chain.push(next.clone());
+    let calls = host.svc.ingest_calls();
+    let paced = call(&host.app, "PUT", &id.path(), longer.to_bytes()).await;
+    assert_eq!((paced.status, paced.outcome()), (StatusCode::TOO_MANY_REQUESTS, "refused:xid-busy".into()));
+    assert!(paced.headers.contains_key("retry-after"));
+    assert_eq!(host.svc.ingest_calls(), calls);
+    // The same seed again has nothing to store and is answered at once.
+    let again = put(&host.app, &id).await;
+    assert_eq!((again.outcome(), again.text("document")), ("seeded".into(), "held".into()));
+    // A duplicate POST is not paced either.
+    assert_eq!(post(&host.app, &id, &id.chain[0], None).await.outcome(), "duplicate");
+
+    // The other order: a POST, then a seed.
+    let open = host_with(&pool, Some(BASE_A), loose(), None).await;
+    let mut two = Ident::new(2, &[BASE_A, BASE_B]);
+    assert_eq!(put(&open.app, &two).await.outcome(), "seeded");
+    let slow = host_with(&pool, Some(BASE_A), Limits { spacing_min: Duration::from_secs(60), ..loose() }, None).await;
+    let second = two.next(&two.doc);
+    assert_eq!(post(&slow.app, &two, &second, None).await.outcome(), "accepted");
+    two.chain.push(second);
+    two.extend(1);
+    let paced = put(&slow.app, &two).await;
+    assert_eq!((paced.status, paced.outcome()), (StatusCode::TOO_MANY_REQUESTS, "refused:xid-busy".into()));
+    assert_eq!(bundle_of(&get(&slow.app, &two).await).chain.len(), 2);
+}
+
+/// B8. Bytes and statuses worked out by hand from the standard, compared
+/// with what the host sends. These do not come from the host's encoder.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn answers_match_bytes_written_by_hand(pool: PgPool) {
+    fn outcome(word: &str) -> Vec<u8> {
+        // a1                      map of one pair
+        //   67 6f7574636f6d65     "outcome"
+        //   6x/78 nn ...          the word
+        let mut out = vec![0xa1, 0x67];
+        out.extend_from_slice(b"outcome");
+        assert!(word.len() < 256);
+        if word.len() < 24 {
+            out.push(0x60 | word.len() as u8);
+        } else {
+            out.extend_from_slice(&[0x78, word.len() as u8]);
+        }
+        out.extend_from_slice(word.as_bytes());
+        out
+    }
+    assert_eq!(outcome("synced"), [&[0xa1, 0x67][..], b"outcome", &[0x66], b"synced"].concat());
+
+    let host = host(&pool, Some(BASE_A)).await;
+    // Service description: keys in the order of their encoded bytes,
+    // "base" (0x64...) before "service" (0x67...).
+    let description = [
+        &[0xa2][..],
+        &[0x64],
+        b"base",
+        &[0x78, 34],
+        b"https://host-a.native-history.test",
+        &[0x67],
+        b"service",
+        &[0x78, 35],
+        b"identikey-native-history-service-v1",
+    ]
+    .concat();
+    let got = call(&host.app, "GET", "/native-history/v1", Vec::new()).await;
+    assert_eq!((got.status, &got.body), (StatusCode::OK, &description));
+    assert_eq!(got.headers["content-type"], "application/cbor");
+    assert_eq!(got.headers["cache-control"], "no-store");
+    // With no base the key is absent.
+    let none = super::native_history_tests::host(&pool, None).await;
+    let bare = [&[0xa1, 0x67][..], b"service", &[0x78, 35], b"identikey-native-history-service-v1"].concat();
+    assert_eq!(call(&none.app, "GET", "/native-history/v1", Vec::new()).await.body, bare);
+
+    let mut id = Ident::new(1, &[BASE_A, BASE_B]);
+    id.extend(1);
+    // Not served: GET is 404 with nothing; POST is 409 with the fixed body.
+    let miss = get(&host.app, &id).await;
+    assert_eq!(miss.status, StatusCode::NOT_FOUND);
+    assert!(miss.body.is_empty());
+    for forbidden in ["etag", "last-modified", "access-control-allow-origin"] {
+        assert!(!miss.headers.contains_key(forbidden), "{forbidden}");
+    }
+    let miss = post(&host.app, &id, &id.chain[0], None).await;
+    assert_eq!((miss.status, miss.body), (StatusCode::CONFLICT, outcome("refused:not-linked")));
+    // A seed whose document does not name the host.
+    let elsewhere = Ident::new(2, &[BASE_B, BASE_C]);
+    let refused = put(&host.app, &elsewhere).await;
+    assert_eq!((refused.status, refused.body), (StatusCode::CONFLICT, outcome("refused:not-declared")));
+
+    // Seeded: { "have": { "seq": 2, "digest": h }, "outcome": "seeded",
+    // "document": "stored" }, keys ordered "have" (0x64), "outcome"
+    // (0x67), "document" (0x68); inside `have`, "seq" (0x63) then
+    // "digest" (0x66).
+    let have = |seq: u8, digest: [u8; 32]| {
+        [&[0x64][..], b"have", &[0xa2, 0x63], b"seq", &[seq], &[0x66], b"digest", &[0x58, 0x20], &digest].concat()
+    };
+    let result = |seq: u8, digest: [u8; 32], word: &str, document: Option<&str>| {
+        let mut out = vec![if document.is_some() { 0xa3 } else { 0xa2 }];
+        out.extend_from_slice(&have(seq, digest));
+        out.extend_from_slice(&outcome(word)[1..]);
+        if let Some(doc) = document {
+            out.push(0x68);
+            out.extend_from_slice(b"document");
+            out.push(0x60 | doc.len() as u8);
+            out.extend_from_slice(doc.as_bytes());
+        }
+        out
+    };
+    let seeded = put(&host.app, &id).await;
+    assert_eq!((seeded.status, seeded.body), (StatusCode::OK, result(2, id.head(), "seeded", Some("stored"))));
+    let again = put(&host.app, &id).await;
+    assert_eq!(again.body, result(2, id.head(), "seeded", Some("held")));
+    // A served bundle: the headers the standard names, and none it forbids.
+    let served = get(&host.app, &id).await;
+    assert_eq!(served.status, StatusCode::OK);
+    assert_eq!(served.headers["content-type"], "application/cbor");
+    assert_eq!(served.headers["cache-control"], "no-store");
+    for forbidden in ["etag", "last-modified", "access-control-allow-origin", "vary"] {
+        assert!(!served.headers.contains_key(forbidden), "{forbidden}");
+    }
+    // The bundle's first bytes: a6 (six pairs), then "xid" (0x63), the
+    // shortest key, with its 32 bytes.
+    assert_eq!(&served.body[..7], [&[0xa6, 0x63][..], b"xid", &[0x58, 0x20]].concat().as_slice());
+    assert_eq!(&served.body[7..39], &id.xid);
+
+    // Publish answers.
+    let next = id.next(&id.doc);
+    let accepted = post(&host.app, &id, &next, None).await;
+    assert_eq!((accepted.status, accepted.body), (StatusCode::OK, result(3, next.digest(), "accepted", None)));
+    let duplicate = post(&host.app, &id, &next, Some(&id.doc)).await;
+    assert_eq!(duplicate.body, result(3, next.digest(), "duplicate", Some("held")));
+    let rival = post(&host.app, &id, &id.rival(3, 1), None).await;
+    assert_eq!((rival.status, rival.body), (StatusCode::OK, result(3, next.digest(), "conflict", None)));
+    let frozen = post(&host.app, &id, &handoff(&id.control, 4, next.digest()), None).await;
+    assert_eq!((frozen.status, frozen.body), (StatusCode::UNPROCESSABLE_ENTITY, outcome("rejected:frozen")));
+    let mut short = id.rival(3, 2);
+    short.sigs[0].sig.pop();
+    let malformed = post(&host.app, &id, &short, None).await;
+    assert_eq!((malformed.status, malformed.body), (StatusCode::UNPROCESSABLE_ENTITY, outcome("rejected:malformed")));
+    let far = record(&id.control, 9, Some([7; 32]), id.ops(), None);
+    let unlinked = post(&host.app, &id, &far, None).await;
+    assert_eq!((unlinked.status, unlinked.body), (StatusCode::CONFLICT, outcome("refused:not-linked")));
+    // Not canonical: the same good body with its length written the long
+    // way (0xb9 0x00 0x01 for a map of one pair).
+    let mut long_form = vec![0xb9, 0x00, 0x01];
+    long_form.extend_from_slice(&post_body(&next, None)[1..]);
+    let bad = call(&host.app, "POST", &format!("{}/records", id.path()), long_form).await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    assert!(bad.body.is_empty());
+    // A path XID that is not the record's.
+    let other = Ident::new(3, &[BASE_A, BASE_B]);
+    let wrong = call(&host.app, "POST", &format!("{}/records", other.path()), post_body(&next, None)).await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+
+    // Issuer-sync: the two bodies.
+    assert_eq!(outcome("not-synced"), [&[0xa1, 0x67][..], b"outcome", &[0x6a], b"not-synced"].concat());
+    let world = provider(&pool).await;
+    let mut who = Ident::new(4, &[BASE_A, BASE_B]);
+    who.extend(1);
+    let s = attached(&world, who.xid, who.head(), &who.device).await;
+    let short_chain = sync(&world, &s, &who.chain[..1]).await;
+    assert_eq!((short_chain.status, short_chain.body), (StatusCode::CONFLICT, outcome("not-synced")));
+    let s = attached(&world, who.xid, who.head(), &who.device).await;
+    let done = sync(&world, &s, &who.chain).await;
+    assert_eq!((done.status, done.body), (StatusCode::OK, outcome("synced")));
 }

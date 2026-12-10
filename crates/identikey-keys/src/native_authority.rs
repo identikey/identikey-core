@@ -545,23 +545,106 @@ impl NativeAuthority {
         .await?)
     }
 
-    /// Records that the XID's own document named this host. Never undone.
-    pub async fn declare(&self, xid: &[u8; 32]) -> Result<(), StoreError> {
+    /// Records that the XID's own document named this host under `base`
+    /// (the compared form). Never undone. The marker belongs to that base:
+    /// a host started under another base does not read it.
+    pub async fn declare(&self, xid: &[u8; 32], base: &str) -> Result<(), StoreError> {
         sqlx::query(
-            "INSERT INTO native_history_declared (xid) VALUES ($1) ON CONFLICT (xid) DO NOTHING",
+            "INSERT INTO native_history_served (xid, base) VALUES ($1, $2)
+             ON CONFLICT (xid, base) DO NOTHING",
         )
         .bind(xid.as_slice())
+        .bind(base)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// Every XID that named this host. Read once at boot.
-    pub async fn declared(&self) -> Result<Vec<[u8; 32]>, StoreError> {
-        let rows: Vec<Vec<u8>> = sqlx::query_scalar("SELECT xid FROM native_history_declared")
-            .fetch_all(&self.pool)
-            .await?;
+    /// Every XID that named this host under `base`. Read once at boot.
+    pub async fn declared(&self, base: &str) -> Result<Vec<[u8; 32]>, StoreError> {
+        let rows: Vec<Vec<u8>> =
+            sqlx::query_scalar("SELECT xid FROM native_history_served WHERE base = $1")
+                .bind(base)
+                .fetch_all(&self.pool)
+                .await?;
         rows.iter().map(|b| bytes32(b)).collect()
+    }
+
+    /// Appends a run of chain records in one transaction: every record is
+    /// stored or none is. Each must be `accepted` on what the store holds
+    /// and the records before it in the run. The first that is not stops
+    /// the run, nothing is written (not the enrollment either), and its
+    /// outcome is returned. A lock timeout, a failed insert and a failed
+    /// commit leave nothing behind as well.
+    ///
+    /// This is for a caller that must not leave the store at a head in
+    /// the middle of what it was given (issuer-sync). It costs one replay
+    /// of the stored records and one verification of each new record,
+    /// with the head row locked throughout.
+    pub async fn ingest_chain_run(
+        &self,
+        xid: &[u8; 32],
+        run: &[(&[u8], &[RawSig])],
+        classical_sound: bool,
+    ) -> Result<Ingested, StoreError> {
+        let mut prepared = Vec::new();
+        for (unsigned, sigs) in run {
+            let one = match prepare_one(unsigned, sigs) {
+                Ok(p) => p,
+                Err(outcome) => {
+                    return Ok(Ingested {
+                        outcome,
+                        head: None,
+                    });
+                }
+            };
+            if one.xid != *xid {
+                return Ok(rejected("xid-mismatch"));
+            }
+            prepared.push(one);
+        }
+        if prepared.is_empty() {
+            return Ok(rejected("malformed"));
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL synchronous_commit = on")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(LOCK_TIMEOUT)
+            .execute(&mut *tx)
+            .await?;
+        let mode = ensure_native(&mut tx, xid).await?;
+        if mode != Mode::NativeV2 {
+            tx.rollback().await?;
+            return Ok(refused("authority-mode-hosted"));
+        }
+        let head = match lock_head(&mut tx, xid).await {
+            Ok(h) => h,
+            Err(StoreError::Sql(err)) => return Err(map_busy(err)),
+            Err(err) => return Err(err),
+        };
+        let mut state = replay(&mut tx, xid, &head).await?;
+        for one in &prepared {
+            let outcome = Outcome::parse(&state.observe(&one.unsigned, &one.sigs, classical_sound));
+            if !matches!(outcome, Outcome::Accepted) {
+                tx.rollback().await?;
+                return Ok(Ingested {
+                    outcome,
+                    head: None,
+                });
+            }
+        }
+        for one in &prepared {
+            insert_record(&mut tx, one, Kind::Chain).await?;
+        }
+        write_head(&mut tx, xid, &state).await?;
+        tx.commit().await.map_err(map_busy)?;
+        let head = self.status(xid).await?;
+        Ok(Ingested {
+            outcome: Outcome::Accepted,
+            head,
+        })
     }
 
     /// How many native XIDs this database holds. Names no XID.
@@ -3259,6 +3342,152 @@ mod tests {
         let _ = summary;
     }
 
+    /// Three linked records of one identity.
+    fn run_of_three(secret: &[u8; 32]) -> (Vec<(Vec<u8>, Vec<RawSig>)>, [u8; 32]) {
+        let mut out = Vec::new();
+        let mut prev = None;
+        let mut xid = [0u8; 32];
+        for seq in 1..=3u64 {
+            let (bytes, sigs, id) = signed(secret, seq, prev, vec![op(device().0, None)]);
+            prev = Some(sha256(&bytes));
+            xid = id;
+            out.push((bytes, sigs));
+        }
+        (out, xid)
+    }
+
+    async fn rows_for(pool: &PgPool, xid: &[u8; 32]) -> (i64, i64, i64) {
+        let one = |sql: &'static str| {
+            let pool = pool.clone();
+            let xid = xid.to_vec();
+            async move {
+                sqlx::query_scalar::<_, i64>(sql)
+                    .bind(xid)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        (
+            one("SELECT COUNT(*) FROM authority_enrollments WHERE xid = $1").await,
+            one("SELECT COUNT(*) FROM native_authority_heads WHERE xid = $1").await,
+            one("SELECT COUNT(*) FROM native_authority_records WHERE xid = $1").await,
+        )
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn a_chain_run_is_stored_whole(pool: PgPool) {
+        let store = NativeAuthority::new(pool.clone());
+        let (run, xid) = run_of_three(&[171u8; 32]);
+        let view: Vec<(&[u8], &[RawSig])> =
+            run.iter().map(|(b, s)| (b.as_slice(), s.as_slice())).collect();
+        // The first record alone, then the other two as one run.
+        let got = store.ingest_chain_run(&xid, &view[..1], true).await.unwrap();
+        assert!(matches!(got.outcome, Outcome::Accepted));
+        let got = store.ingest_chain_run(&xid, &view[1..], true).await.unwrap();
+        assert!(matches!(got.outcome, Outcome::Accepted));
+        let head = got.head.unwrap();
+        assert_eq!((head.head_seq, head.head_digest), (3, Some(sha256(&run[2].0))));
+        assert_eq!(rows_for(&pool, &xid).await, (1, 1, 3));
+        // The same run again is not accepted, and changes nothing.
+        let got = store.ingest_chain_run(&xid, &view[1..], true).await.unwrap();
+        assert!(matches!(got.outcome, Outcome::Duplicate));
+        assert_eq!(rows_for(&pool, &xid).await, (1, 1, 3));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn a_chain_run_that_stops_stores_nothing(pool: PgPool) {
+        let store = NativeAuthority::new(pool.clone());
+        let (mut run, xid) = run_of_three(&[172u8; 32]);
+        // The second record's signature does not verify.
+        run[1].1[0].sig[0] ^= 1;
+        let view: Vec<(&[u8], &[RawSig])> =
+            run.iter().map(|(b, s)| (b.as_slice(), s.as_slice())).collect();
+        let got = store.ingest_chain_run(&xid, &view, true).await.unwrap();
+        assert!(matches!(got.outcome, Outcome::Rejected(_)), "{:?}", got.outcome);
+        // Not the first record, not a head row, not the enrollment.
+        assert_eq!(rows_for(&pool, &xid).await, (0, 0, 0));
+        assert_eq!(store.authority_mode(&xid).await.unwrap(), None);
+
+        // A record of another identity inside the run.
+        let (other, _) = run_of_three(&[173u8; 32]);
+        let (good, xid) = run_of_three(&[172u8; 32]);
+        let mixed: Vec<(&[u8], &[RawSig])> = vec![
+            (good[0].0.as_slice(), good[0].1.as_slice()),
+            (other[1].0.as_slice(), other[1].1.as_slice()),
+        ];
+        let got = store.ingest_chain_run(&xid, &mixed, true).await.unwrap();
+        assert!(matches!(got.outcome, Outcome::Rejected(_)));
+        assert_eq!(rows_for(&pool, &xid).await, (0, 0, 0));
+    }
+
+    /// The database fails on the second missing record, after the first
+    /// was inserted in the same transaction. Nothing of the run remains.
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn a_chain_run_that_fails_in_the_database_stores_nothing(pool: PgPool) {
+        let store = NativeAuthority::new(pool.clone());
+        let (run, xid) = run_of_three(&[174u8; 32]);
+        let view: Vec<(&[u8], &[RawSig])> =
+            run.iter().map(|(b, s)| (b.as_slice(), s.as_slice())).collect();
+        store.ingest_chain_run(&xid, &view[..1], true).await.unwrap();
+        let before = rows_for(&pool, &xid).await;
+        let head_before = store.status(&xid).await.unwrap().unwrap();
+        sqlx::raw_sql(
+            "CREATE FUNCTION test_fail_at_three() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.seq = 3 THEN RAISE EXCEPTION 'injected'; END IF;
+                 RETURN NEW;
+             END; $$;
+             CREATE TRIGGER test_fail_at_three BEFORE INSERT ON native_authority_records
+                 FOR EACH ROW EXECUTE FUNCTION test_fail_at_three();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Records 2 and 3 are missing. 2 inserts, 3 fails.
+        let got = store.ingest_chain_run(&xid, &view[1..], true).await;
+        assert!(got.is_err(), "the store error reaches the caller");
+        assert_eq!(rows_for(&pool, &xid).await, before);
+        let head_after = store.status(&xid).await.unwrap().unwrap();
+        assert_eq!(
+            (head_after.head_seq, head_after.head_digest),
+            (head_before.head_seq, head_before.head_digest)
+        );
+        // With the fault removed the same run is stored whole.
+        sqlx::raw_sql("DROP TRIGGER test_fail_at_three ON native_authority_records")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let got = store.ingest_chain_run(&xid, &view[1..], true).await.unwrap();
+        assert!(matches!(got.outcome, Outcome::Accepted));
+        assert_eq!(rows_for(&pool, &xid).await, (1, 1, 3));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn a_served_marker_belongs_to_its_base(pool: PgPool) {
+        let store = NativeAuthority::new(pool.clone());
+        let (run, xid) = run_of_three(&[175u8; 32]);
+        store
+            .ingest_candidate(&run[0].0, &run[0].1, true, None)
+            .await
+            .unwrap();
+        store.declare(&xid, "https://a.example").await.unwrap();
+        store.declare(&xid, "https://a.example").await.unwrap();
+        assert_eq!(store.declared("https://a.example").await.unwrap(), vec![xid]);
+        assert!(store.declared("https://c.example").await.unwrap().is_empty());
+        store.declare(&xid, "https://c.example").await.unwrap();
+        assert_eq!(store.declared("https://c.example").await.unwrap(), vec![xid]);
+        // The row is permanent.
+        assert!(sqlx::query("DELETE FROM native_history_served")
+            .execute(&pool)
+            .await
+            .is_err());
+        assert!(sqlx::query("UPDATE native_history_served SET base = 'https://x.example'")
+            .execute(&pool)
+            .await
+            .is_err());
+    }
+
     #[test]
     fn table_names_stay_in_the_module() {
         let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -3275,6 +3504,7 @@ mod tests {
             "0015_native_authority_superseded_conflict.sql",
             // Foreign keys to the enrollment table only.
             "0019_native_history_documents.sql",
+            "0020_native_history_served.sql",
         ];
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {

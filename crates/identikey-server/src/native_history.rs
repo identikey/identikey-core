@@ -60,8 +60,20 @@ const ED_SIG: usize = 64;
 const PQ_SIG: usize = 4_627;
 const MAX_URI: usize = 255;
 
+/// A setting as it was set: `None` only when the variable is absent. A
+/// value that is not Unicode is an error, never "unset".
+pub fn setting(name: &str) -> Result<Option<String>, BoxError> {
+    match std::env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not valid Unicode").into()),
+    }
+}
+
+/// Unset is off. Exactly `1` is on. Any other set value stops the boot:
+/// an empty value, a padded `1`, `true`. Nothing is trimmed.
 pub fn flag_from_env(raw: Option<&str>) -> Result<bool, BoxError> {
-    match raw.map(str::trim).filter(|value| !value.is_empty()) {
+    match raw {
         None => Ok(false),
         Some("1") => Ok(true),
         Some(_) => Err(format!("{FLAG} must be unset or exactly 1").into()),
@@ -116,12 +128,24 @@ pub fn declared_uri(raw: &str) -> Result<String, &'static str> {
         Some(_) => return Err("host"),
         None => return Err("host"),
     };
-    let bare = host.trim_end_matches('.');
-    if bare.is_empty()
-        || bare == "localhost"
-        || bare.ends_with(".localhost")
-        || authority.starts_with('[')
-        || bare.split('.').all(|label| label.bytes().all(|b| b.is_ascii_digit()))
+    // A DNS name, by its own grammar and not by what a URL parser lets
+    // through: labels of letters, digits and `-`, 1 to 63 bytes, no `-`
+    // at either end, at most 253 bytes, no trailing dot, not all digits.
+    let label_ok = |label: &str| {
+        (1..=63).contains(&label.len())
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    let written = authority.rsplit_once(':').map_or(authority, |(name, port)| {
+        if port.bytes().all(|b| b.is_ascii_digit()) { name } else { authority }
+    });
+    if host.len() > 253
+        || !written.eq_ignore_ascii_case(&host)
+        || !host.split('.').all(label_ok)
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.split('.').all(|label| label.bytes().all(|b| b.is_ascii_digit()))
     {
         return Err("host");
     }
@@ -203,7 +227,8 @@ impl Value {
         out
     }
 
-    /// Decodes, and refuses bytes that do not re-encode to themselves.
+    /// Decodes, and refuses a repeated map key at any depth and bytes
+    /// that do not re-encode to themselves.
     pub(crate) fn canonical(data: &[u8]) -> Option<Self> {
         let mut cur = Cursor {
             data,
@@ -357,6 +382,12 @@ impl<'a> Cursor<'a> {
                     let Value::Text(key) = self.read()? else {
                         return None;
                     };
+                    // A map has no key twice, also when the two values are
+                    // equal. Re-encoding does not catch that: two equal keys
+                    // already in order encode to the same bytes.
+                    if map.iter().any(|(have, _)| *have == key) {
+                        return None;
+                    }
                     map.push((key, self.read()?));
                 }
                 self.depth -= 1;
@@ -690,6 +721,85 @@ impl Default for Limits {
     }
 }
 
+pub const LIMITS_ENV: &str = "IDENTIKEY_NATIVE_HISTORY_LIMITS";
+
+impl Limits {
+    /// The defaults, changed by `name=value` pairs separated by commas
+    /// (design section 5: every value is a default an operator may
+    /// change). An unknown name, a value that is not a whole number, a
+    /// zero where the host needs at least one, or an empty setting stops
+    /// the boot.
+    pub fn from_spec(spec: Option<&str>) -> Result<Self, BoxError> {
+        let mut limits = Self::default();
+        let Some(spec) = spec else {
+            return Ok(limits);
+        };
+        let minute = Duration::from_secs(60);
+        let hour = Duration::from_secs(3_600);
+        for pair in spec.split(',') {
+            let (name, value) = pair
+                .split_once('=')
+                .ok_or_else(|| format!("{LIMITS_ENV}: `{pair}` is not name=value"))?;
+            let n: u64 = value
+                .parse()
+                .map_err(|_| format!("{LIMITS_ENV}: `{name}` needs a whole number"))?;
+            let size = usize::try_from(n).map_err(|_| format!("{LIMITS_ENV}: `{name}` is too large"))?;
+            let rate = n as f64;
+            let ms = Duration::from_millis(n);
+            // Counts the host cannot run without.
+            let needs_one = !matches!(
+                name,
+                "trial_queue" | "ingest_queue" | "seed_queue" | "queue_wait_ms" | "spacing_min_ms"
+                    | "spacing_factor" | "heavy_replay_ms" | "heavy_records" | "evidence_held"
+                    | "native_xids" | "cache_states" | "cache_mib"
+            );
+            if needs_one && n == 0 {
+                return Err(format!("{LIMITS_ENV}: `{name}` must be at least 1").into());
+            }
+            match name {
+                "post_body" => limits.post_body = size,
+                "seed_body" => limits.seed_body = size,
+                "seed_records" => limits.seed_records = size,
+                "writes_per_minute" => limits.writes = (rate, limits.writes.1, minute),
+                "writes_burst" => limits.writes.1 = rate,
+                "seeds_per_hour" => limits.seeds = (rate, limits.seeds.1, hour),
+                "seeds_burst" => limits.seeds.1 = rate,
+                "reads_per_minute" => limits.reads = (rate, rate, minute),
+                "writes_in_flight" => limits.writes_in_flight = size,
+                "reads_in_flight" => limits.reads_in_flight = size,
+                "trial_workers" => limits.trial_workers = size,
+                "trial_queue" => limits.trial_queue = size,
+                "ingest_workers" => limits.ingest_workers = size,
+                "ingest_queue" => limits.ingest_queue = size,
+                "seed_queue" => limits.seed_queue = size,
+                "queue_wait_ms" => limits.queue_wait = ms,
+                "heavy_replay_ms" => limits.heavy_replay = ms,
+                "heavy_records" => limits.heavy_records = n,
+                "spacing_min_ms" => limits.spacing_min = ms,
+                "spacing_factor" => {
+                    limits.spacing_factor =
+                        u32::try_from(n).map_err(|_| format!("{LIMITS_ENV}: `{name}` is too large"))?;
+                }
+                "evidence_per_hour" => limits.evidence = (rate, limits.evidence.1, hour),
+                "evidence_burst" => limits.evidence.1 = rate,
+                "evidence_held" => limits.evidence_held = n,
+                "evidence_host_per_hour" => limits.evidence_host = (rate, rate, hour),
+                "new_xids_per_hour" => limits.new_xids = (rate, limits.new_xids.1, hour),
+                "new_xids_burst" => limits.new_xids.1 = rate,
+                "native_xids" => limits.native_xids = n,
+                "cache_states" => limits.cache_states = size,
+                "cache_mib" => limits.cache_bytes = size.saturating_mul(1024 * 1024),
+                _ => return Err(format!("{LIMITS_ENV}: unknown limit `{name}`").into()),
+            }
+        }
+        Ok(limits)
+    }
+
+    pub fn from_env() -> Result<Self, BoxError> {
+        Self::from_spec(setting(LIMITS_ENV)?.as_deref())
+    }
+}
+
 struct Bucket {
     tokens: f64,
     at: Instant,
@@ -787,6 +897,9 @@ struct Slot {
 struct Cached {
     state: NativeState,
     head: HeadStatus,
+    /// Twice the record and signature bytes the state was built from. An
+    /// estimate of what the entry holds, used to decide what to drop. It
+    /// is not a measured bound on the memory of the process.
     bytes: usize,
     tick: u64,
 }
@@ -876,7 +989,7 @@ pub struct SyncProof {
 
 /// Steps 2 to 4 of design 4.6 live in `native_approval.rs`, which is the
 /// quf.8 lane's file. This module does not copy them. It takes them as
-/// one function, so the alone mode (which has no approval tables) passes
+/// one function, so the alone mode (which mounts no approval route) passes
 /// none and answers 404 on issuer-sync.
 pub type TicketProof =
     Arc<dyn Fn(ProofRequest) -> Pin<Box<dyn Future<Output = Option<SyncProof>> + Send>> + Send + Sync>;
@@ -920,14 +1033,17 @@ pub struct Config {
 
 impl Config {
     pub fn from_values(base: Option<&str>, sound: Option<&str>) -> Result<Self, BoxError> {
-        let base = match base.map(str::trim).filter(|v| !v.is_empty()) {
+        // A set value is used as written. Empty, padded and invalid values
+        // stop the boot: a host that silently served nothing, or served
+        // under a base nobody meant, would be found out by its users.
+        let base = match base {
             Some(raw) => Some(
                 declared_uri(raw)
                     .map_err(|why| format!("{BASE_ENV} is not a valid declared host ({why})"))?,
             ),
             None => None,
         };
-        let classical_sound = match sound.map(str::trim).filter(|v| !v.is_empty()) {
+        let classical_sound = match sound {
             None | Some("1") | Some("true") => true,
             Some("0") | Some("false") => false,
             Some(_) => return Err(format!("{SOUND_ENV} must be true or false").into()),
@@ -939,10 +1055,7 @@ impl Config {
     }
 
     pub fn from_env() -> Result<Self, BoxError> {
-        Self::from_values(
-            std::env::var(BASE_ENV).ok().as_deref(),
-            std::env::var(SOUND_ENV).ok().as_deref(),
-        )
+        Self::from_values(setting(BASE_ENV)?.as_deref(), setting(SOUND_ENV)?.as_deref())
     }
 }
 
@@ -1176,7 +1289,7 @@ fn verify_chain(chain: &[Signed], classical_sound: bool) -> Checked {
 }
 
 impl NativeHistory {
-    /// Loads the markers. Nothing else is read at boot.
+    /// Loads the markers of this host's base. Nothing else is read at boot.
     pub async fn boot(
         pool: sqlx::PgPool,
         config: Config,
@@ -1184,10 +1297,11 @@ impl NativeHistory {
         proof: Option<TicketProof>,
     ) -> Result<Self, BoxError> {
         let store = NativeAuthority::new(pool);
-        let declared: HashSet<[u8; 32]> = if config.base.is_some() {
-            store.declared().await?.into_iter().collect()
-        } else {
-            HashSet::new()
+        // Only the markers proved for this base. A host started under
+        // another base serves none of the old ones.
+        let declared: HashSet<[u8; 32]> = match &config.base {
+            Some(base) => store.declared(base).await?.into_iter().collect(),
+            None => HashSet::new(),
         };
         Ok(Self {
             inner: Arc::new(Inner {
@@ -1354,7 +1468,7 @@ impl NativeHistory {
         };
         if let Some(base) = &self.inner.config.base {
             if document_names(bytes, base) {
-                self.inner.store.declare(xid).await?;
+                self.inner.store.declare(xid, base).await?;
                 lock(&self.inner.declared).insert(*xid);
             }
         }
@@ -1705,7 +1819,9 @@ impl NativeHistory {
                             .entries
                             .get(&xid)
                             .map_or(0, |e| e.bytes)
-                            + entry.record.len() * 2;
+                            + (entry.record.len()
+                                + entry.sigs.iter().map(|s| s.sig.len()).sum::<usize>())
+                                * 2;
                         lock(&self.inner.cache).put(xid, state, now.clone(), bytes, limits);
                     }
                     have = now;
@@ -1920,6 +2036,13 @@ impl NativeHistory {
                     && head.handoff_digest.is_none()
                     && head.evidence_count == 0
                     && head.head_seq <= chain.len() as u64
+                    // No pin that the sent chain does not satisfy.
+                    && head.pin.is_none_or(|(seq, digest)| {
+                        usize::try_from(seq)
+                            .ok()
+                            .and_then(|s| chain.get(s.checked_sub(1)?))
+                            .is_some_and(|sent| sent.digest() == digest)
+                    })
                     && digests.iter().all(|d| {
                         d.kind == "chain"
                             && usize::try_from(d.seq)
@@ -1943,7 +2066,11 @@ impl NativeHistory {
                 return Err(Stop::Answer("refused:rate".into(), Some(wait)));
             }
         }
-        let mut evidence_held = head.as_ref().map_or(0, |h| h.evidence_count);
+        // What the request would write. Nothing is written before every
+        // limit that applies to it has been charged.
+        let stored_seq = head.as_ref().map_or(0, |h| h.head_seq);
+        let handoff = head.as_ref().is_some_and(|h| h.handoff_digest.is_some());
+        let mut missing: Vec<&Signed> = Vec::new();
         for (index, rec) in chain.iter().enumerate() {
             let seq = index as u64 + 1;
             let digest = rec.digest();
@@ -1951,14 +2078,25 @@ impl NativeHistory {
             if held.is_some_and(|d| d.digest == digest) {
                 continue;
             }
+            if !evidence {
+                // Issuer-sync: the prefix check above left only records
+                // past the stored head.
+                missing.push(rec);
+                continue;
+            }
             if digests.iter().any(|d| d.digest == digest) {
                 // Held, and not as chain: the verifier's word for it. The
                 // record is not in the host's chain, so this is no seed.
                 return Err(quiet("duplicate"));
             }
-            if held.is_some() {
-                // The sequence is occupied by another record: this one
-                // can only become evidence.
+            // The verifier makes a record evidence when its sequence is
+            // occupied: by a chain record, or, one past the head, by a
+            // handoff (a host with chain 1..n and a handoff at n + 1 has no
+            // chain record there). Such a record is charged as evidence
+            // before it reaches the store, as a POST of it would be.
+            let occupied = held.is_some() || (handoff && seq == stored_seq + 1);
+            if occupied {
+                let evidence_held = head.as_ref().map_or(0, |h| h.evidence_count);
                 if evidence_held >= limits.evidence_held {
                     return Err(quiet("refused:evidence-full"));
                 }
@@ -1972,22 +2110,85 @@ impl NativeHistory {
                 if let Err(wait) = lock(&self.inner.evidence_host).take(limits.evidence_host) {
                     return Err(Stop::Answer("refused:busy".into(), Some(wait)));
                 }
-                evidence_held += 1;
+                // The verifier stops a seed at its first record that is
+                // not accepted, so nothing after this one is sent.
+                missing.push(rec);
+                break;
             }
-            let ingested = self.ingest(rec).await.map_err(|err| match err {
-                StoreError::Busy => Stop::Answer(
-                    "refused:xid-busy".into(),
-                    Some(Duration::from_secs(1)),
-                ),
-                other => Stop::Store(other),
-            });
-            lock(&self.inner.cache).entries.remove(xid);
-            match ingested?.outcome {
-                Outcome::Accepted | Outcome::Duplicate => {}
-                other => return Err(quiet(&wire_outcome(&other))),
+            missing.push(rec);
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        // The spacing of section 5 holds between requests, for a seed as
+        // for a POST. It is not applied between the records of one seed.
+        if head.is_some() {
+            let wait = lock(&self.inner.pace)
+                .get(xid)
+                .map(|p| p.next.saturating_duration_since(Instant::now()))
+                .filter(|w| !w.is_zero());
+            if let Some(wait) = wait {
+                return Err(Stop::Answer("refused:xid-busy".into(), Some(wait)));
             }
         }
-        Ok(())
+        let busy = |err: StoreError| match err {
+            StoreError::Busy => Stop::Answer(
+                "refused:xid-busy".into(),
+                Some(Duration::from_secs(1)),
+            ),
+            other => Stop::Store(other),
+        };
+        let started = Instant::now();
+        let result = if evidence {
+            let mut result = Ok(());
+            for rec in missing {
+                let ingested = self.ingest(rec).await.map_err(busy);
+                match ingested.map(|i| i.outcome) {
+                    Ok(Outcome::Accepted | Outcome::Duplicate) => {}
+                    Ok(other) => {
+                        result = Err(quiet(&wire_outcome(&other)));
+                        break;
+                    }
+                    Err(stop) => {
+                        result = Err(stop);
+                        break;
+                    }
+                }
+            }
+            result
+        } else {
+            // Issuer-sync: all of the missing records or none (review B5).
+            // A provider left at a head in the middle of the chain could
+            // still authorize a key the person has since removed.
+            self.inner.ingests.fetch_add(1, Ordering::SeqCst);
+            let run: Vec<(&[u8], &[RawSig])> = missing
+                .iter()
+                .map(|r| (r.record.as_slice(), r.sigs.as_slice()))
+                .collect();
+            match store
+                .ingest_chain_run(xid, &run, self.inner.config.classical_sound)
+                .await
+            {
+                Ok(done) if matches!(done.outcome, Outcome::Accepted) => Ok(()),
+                Ok(_) => Err(quiet("not-synced")),
+                Err(err) => Err(busy(err)),
+            }
+        };
+        let took = started.elapsed();
+        lock(&self.inner.cache).entries.remove(xid);
+        let spacing = limits.spacing_min.max(took * limits.spacing_factor);
+        {
+            let mut pace = lock(&self.inner.pace);
+            let replay = pace.get(xid).and_then(|p| p.replay);
+            pace.insert(
+                *xid,
+                Pace {
+                    next: Instant::now() + spacing,
+                    replay,
+                },
+            );
+        }
+        result
     }
 }
 
@@ -2050,7 +2251,7 @@ async fn issuer_sync(
         }
     });
     task.await
-        .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR, None))
+        .unwrap_or_else(|_| plain(StatusCode::CONFLICT, "not-synced", None))
 }
 
 impl NativeHistory {
@@ -2131,8 +2332,12 @@ impl NativeHistory {
         match self.bring(&proved.xid, &chain, false).await {
             Ok(()) => Ok(true),
             Err(Stop::Answer(_, _)) => Ok(false),
-            Err(Stop::Store(StoreError::Busy)) => Ok(false),
-            Err(Stop::Store(_)) => Err(empty(StatusCode::INTERNAL_SERVER_ERROR, None)),
+            // A store error as well: 500 would be a third answer, given
+            // only after the proof and only on some states of the store.
+            Err(Stop::Store(_)) => {
+                tracing::error!("native-history store error in issuer-sync");
+                Ok(false)
+            }
         }
     }
 }
@@ -2196,7 +2401,7 @@ pub async fn command(args: &[String]) -> Result<(), BoxError> {
     let url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
     let store = identikey_keys::KeysStore::connect(&url).await?;
     store.migrate().await?;
-    let history = NativeHistory::boot(store.pool().clone(), config.clone(), Limits::default(), None).await?;
+    let history = NativeHistory::boot(store.pool().clone(), config.clone(), Limits::from_env()?, None).await?;
     let app = alone_router(history);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let addr = listener.local_addr()?;

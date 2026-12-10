@@ -2024,7 +2024,7 @@ async fn main() -> Result<(), BoxError> {
     // The same for the native history service. A base that breaks the
     // declared-host rules fails boot here, before a store is opened.
     let native_history_config = if native_history::flag_from_env(
-        std::env::var(native_history::FLAG).ok().as_deref(),
+        native_history::setting(native_history::FLAG)?.as_deref(),
     )? {
         Some(native_history::Config::from_env()?)
     } else {
@@ -2178,7 +2178,7 @@ async fn main() -> Result<(), BoxError> {
             let history = native_history::NativeHistory::boot(
                 store.pool().clone(),
                 config,
-                native_history::Limits::default(),
+                native_history::Limits::from_env()?,
                 native_approval_on.then(|| {
                     native_history::approval_proof(
                         store.pool().clone(),
