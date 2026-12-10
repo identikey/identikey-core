@@ -3103,12 +3103,19 @@ async fn nothing_before_step_seven_reads_the_authority_store(pool: PgPool) {
     assert_eq!(rows, 4);
 }
 
-/// C5. Signature work, counted where the host does it. A request that is
-/// refused before a signature is checked adds nothing. A lone genesis on
-/// POST is checked before the trial workers are reached. A ticket used a
-/// second time still costs its proof.
+/// C5. Proof calls and record-verifier attempts, counted where the host
+/// makes them. A request that is refused before any record reaches the
+/// verifier adds nothing. A lone genesis on POST goes to the verifier
+/// before the trial workers are reached. A ticket used a second time still
+/// costs a proof call.
+///
+/// These are counts of calls this module makes, not of signature checks:
+/// a proof call that fails at the ticket verifies nothing and still
+/// counts, a trial replay is counted whole before it runs, a record may
+/// carry several signatures, and the store's own replay under its lock is
+/// not counted here at all.
 #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
-async fn signature_work_is_counted_where_it_happens(pool: PgPool) {
+async fn proof_calls_and_verifier_attempts_are_counted_where_they_happen(pool: PgPool) {
     let a = host_with(
         &pool,
         Some(BASE_A),
@@ -3326,4 +3333,193 @@ async fn pacing_follows_the_observed_store_duration(pool: PgPool) {
     tokio::time::sleep(left + Duration::from_millis(50)).await;
     let s = attached(&world, id.xid, id.head(), &id.device).await;
     assert_eq!(sync(&world, &s, &id.chain).await.outcome(), "synced");
+}
+
+// ---------------------------------------------------------------------
+// Third review 2026-12-10, D-1
+// ---------------------------------------------------------------------
+
+/// What one run of the heavy-ingest scene saw.
+#[derive(Debug)]
+struct HeavyScene {
+    /// The store pool while the first heavy ingest was inside the store:
+    /// workers free, heavy slot free, waiting light, waiting heavy.
+    pool_with_one_inside: (usize, bool, usize, usize),
+    /// The same after the second heavy request was sent.
+    pool_with_second_sent: (usize, bool, usize, usize),
+    /// Store calls that had reached the barrier by then.
+    inside_after_second: usize,
+    third_heavy: (StatusCode, String, Duration, bool),
+    light: (StatusCode, String),
+    /// Rows (first heavy, second heavy, third heavy, light) when the light
+    /// request had been answered and nothing had been released.
+    rows_before_release: [i64; 4],
+    /// The second heavy request, if it was answered while the first was
+    /// still inside the store, and how long it took.
+    second_heavy: Option<(StatusCode, String, Duration)>,
+    first_heavy_after_release: String,
+    second_heavy_again: String,
+    rows_at_the_end: [i64; 4],
+}
+
+/// Three identities whose last store call was seen to be slow, so the
+/// host's own measure classes them heavy; one whose store call was quick.
+/// The first heavy identity's next ingest is stopped inside the store,
+/// with its worker. Then: a second heavy request, a third, a light one.
+async fn heavy_ingest_scene(pool: &PgPool, seed: u8, ignore_heavy: bool) -> HeavyScene {
+    let wait = Duration::from_millis(700);
+    let line = Duration::from_millis(400);
+    let h = host_with(
+        pool,
+        Some(BASE_A),
+        Limits {
+            trial_workers: 4,
+            trial_queue: 8,
+            ingest_workers: 2,
+            ingest_queue: 1,
+            queue_wait: wait,
+            heavy_replay: line,
+            ..loose()
+        },
+        None,
+    )
+    .await;
+    let mut ids: Vec<Ident> = (0..4).map(|n| Ident::new(seed + n, &[BASE_A, BASE_B])).collect();
+    for id in &ids {
+        assert_eq!(put(&h.app, id).await.outcome(), "seeded");
+    }
+    // One real write each. For the first three the store call is slow, and
+    // the host times it: that is what makes them heavy from here on.
+    for (n, id) in ids.iter_mut().enumerate() {
+        h.svc.slow_store_by(if n < 3 { line + Duration::from_millis(100) } else { Duration::ZERO });
+        let next = id.next(&id.doc);
+        assert_eq!(post(&h.app, id, &next, None).await.outcome(), "accepted");
+        id.chain.push(next);
+        let (took, _, _) = h.svc.pace_of(&id.xid).unwrap();
+        assert_eq!(took > line, n < 3, "identity {n}: its store call took {took:?}");
+    }
+    h.svc.slow_store_by(Duration::ZERO);
+    h.svc.ignore_heavy_ingest(ignore_heavy);
+    let rows = |ids: &[Ident]| {
+        let xids: Vec<[u8; 32]> = ids.iter().map(|i| i.xid).collect();
+        async move {
+            let mut out = [0i64; 4];
+            for (n, xid) in xids.iter().enumerate() {
+                out[n] = record_rows(pool, xid).await;
+            }
+            out
+        }
+    };
+    assert_eq!(rows(&ids).await, [2, 2, 2, 2]);
+    let send = |id: &Ident| {
+        let (app, path, body) = (h.app.clone(), format!("{}/records", id.path()), post_body(&id.next(&id.doc), None));
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            let answer = call(&app, "POST", &path, body).await;
+            (answer, started.elapsed())
+        })
+    };
+
+    // The barrier is in the store call of the first two heavy identities.
+    let (arrived, release) = h.svc.gate_store(Some(vec![ids[0].xid, ids[1].xid]));
+    let first = send(&ids[0]);
+    // Wait until the first is inside the store.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while arrived.available_permits() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first heavy ingest reaches the store");
+    let pool_with_one_inside = h.svc.ingest_pool();
+
+    let second = send(&ids[1]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let pool_with_second_sent = h.svc.ingest_pool();
+    let inside_after_second = arrived.available_permits();
+
+    let started = std::time::Instant::now();
+    let third = post(&h.app, &ids[2], &ids[2].next(&ids[2].doc), None).await;
+    let third_heavy = (third.status, third.outcome(), started.elapsed(), third.headers.contains_key("retry-after"));
+
+    let light = post(&h.app, &ids[3], &ids[3].next(&ids[3].doc), None).await;
+    let light = (light.status, light.outcome());
+    let rows_before_release = rows(&ids).await;
+
+    // The second heavy request is given time to run out of its wait. If it
+    // is inside the store instead, it cannot answer before the release.
+    let mut second = second;
+    let second_heavy = match tokio::time::timeout(wait + Duration::from_secs(2), &mut second).await {
+        Ok(done) => {
+            let (answer, took) = done.unwrap();
+            Some((answer.status, answer.outcome(), took))
+        }
+        Err(_) => None,
+    };
+    // Send it again where it was answered, then let everything through.
+    let again = second_heavy.is_some().then(|| send(&ids[1]));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    release.add_permits(16);
+    let first_heavy_after_release = first.await.unwrap().0.outcome();
+    let second_heavy_again = match again {
+        Some(again) => again.await.unwrap().0.outcome(),
+        None => second.await.unwrap().0.outcome(),
+    };
+    h.svc.gate_store(None);
+    HeavyScene {
+        pool_with_one_inside,
+        pool_with_second_sent,
+        inside_after_second,
+        third_heavy,
+        light,
+        rows_before_release,
+        second_heavy,
+        first_heavy_after_release,
+        second_heavy_again,
+        rows_at_the_end: rows(&ids).await,
+    }
+}
+
+/// D-1. A heavy ingest that is running, inside the store and holding its
+/// worker, does not keep a light identity from being written, and a
+/// second heavy ingest does not start beside it. The heavy queue fills
+/// and a wait in it runs out. Nothing here holds a permit by hand: the
+/// requests are real POSTs, the heavy class is the host's own measure of
+/// a slow store call, and the barrier is inside the real store call.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn a_running_heavy_ingest_leaves_a_worker_for_a_light_identity(pool: PgPool) {
+    let wait = Duration::from_millis(700);
+    let seen = heavy_ingest_scene(&pool, 10, false).await;
+    // The first heavy ingest is in the store with one of the two workers
+    // and the one heavy slot.
+    assert_eq!(seen.pool_with_one_inside, (1, false, 0, 0), "{seen:?}");
+    // The second heavy request waits for the heavy slot. It holds no
+    // worker and has not reached the store.
+    assert_eq!(seen.pool_with_second_sent, (1, false, 0, 1), "{seen:?}");
+    assert_eq!(seen.inside_after_second, 1, "{seen:?}");
+    // The heavy queue holds one. A third heavy request is refused at once.
+    assert_eq!((seen.third_heavy.0, seen.third_heavy.1.as_str()), (StatusCode::SERVICE_UNAVAILABLE, "refused:busy"), "{seen:?}");
+    assert!(seen.third_heavy.2 < Duration::from_millis(400) && seen.third_heavy.3, "{seen:?}");
+    // The light identity is written while the heavy one is still inside.
+    assert_eq!((seen.light.0, seen.light.1.as_str()), (StatusCode::OK, "accepted"), "{seen:?}");
+    assert_eq!(seen.rows_before_release, [2, 2, 2, 3], "only the light identity gained a row: {seen:?}");
+    // The second heavy request's wait ran out.
+    let (status, outcome, took) = seen.second_heavy.clone().expect("it was answered without entering the store");
+    assert_eq!((status, outcome.as_str()), (StatusCode::SERVICE_UNAVAILABLE, "refused:busy"), "{seen:?}");
+    assert!(took >= wait - Duration::from_millis(20), "{seen:?}");
+    // After the release the first is stored, and the second, sent again,
+    // follows it. The third was refused and stored nothing.
+    assert_eq!((seen.first_heavy_after_release.as_str(), seen.second_heavy_again.as_str()), ("accepted", "accepted"), "{seen:?}");
+    assert_eq!(seen.rows_at_the_end, [3, 3, 2, 3], "{seen:?}");
+
+    // The same scene with stage 5 made to ignore the heavy class. The
+    // checks above are about that class and nothing else: without it the
+    // second heavy ingest goes into the store beside the first, both
+    // workers are held, and the light identity is refused.
+    let broken = heavy_ingest_scene(&pool, 20, true).await;
+    assert_eq!(broken.inside_after_second, 2, "{broken:?}");
+    assert_eq!(broken.pool_with_second_sent.0, 0, "no worker left: {broken:?}");
+    assert_eq!((broken.light.0, broken.light.1.as_str()), (StatusCode::SERVICE_UNAVAILABLE, "refused:busy"), "{broken:?}");
+    assert_eq!(broken.rows_before_release, [2, 2, 2, 2], "{broken:?}");
+    assert!(broken.second_heavy.is_none(), "it was inside the store: {broken:?}");
 }

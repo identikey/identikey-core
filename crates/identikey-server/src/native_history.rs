@@ -1070,9 +1070,44 @@ impl Cache {
 struct Pace {
     next: Instant,
     replay: Option<Duration>,
-    /// How long the last store call took, and the wait set after it.
+    /// Tests only: how long the last store call took, and the wait set
+    /// after it. Nothing in the host reads them.
+    #[cfg(test)]
     took: Duration,
+    #[cfg(test)]
     spacing: Duration,
+}
+
+/// A count that only tests read. Outside tests it holds nothing and
+/// `add` does nothing, so the host pays for no counter it never reads.
+#[derive(Default)]
+struct Tally(#[cfg(test)] AtomicU64);
+
+impl Tally {
+    fn add(&self, _n: u64) {
+        #[cfg(test)]
+        self.0.fetch_add(_n, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    fn get(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Tests only: a barrier inside the store call of chosen identities. A
+/// call for one of them says it has arrived and waits to be let through,
+/// at most `StoreGate::LONGEST`.
+#[cfg(test)]
+pub(crate) struct StoreGate {
+    pub xids: Vec<[u8; 32]>,
+    pub arrived: Arc<Semaphore>,
+    pub release: Arc<Semaphore>,
+}
+
+#[cfg(test)]
+impl StoreGate {
+    pub const LONGEST: Duration = Duration::from_secs(30);
 }
 
 // ---------------------------------------------------------------------
@@ -1192,16 +1227,22 @@ struct Inner {
     cache: Mutex<Cache>,
     synced: Mutex<HashMap<[u8; 16], u64>>,
     now_override: AtomicU64,
-    /// How many times the authority store's ingest was called. Tests
-    /// read it to show a path never reached the store.
-    ingests: AtomicU64,
-    /// Signature work the host itself did: ticket proofs asked for, and
-    /// records whose signatures it checked (a seed's or a sync's chain,
-    /// a lone genesis on POST, a trial replay and its candidate). The
-    /// store's own replay under the lock is not in these: it is one
-    /// ingest call.
-    proofs: AtomicU64,
-    verified: Arc<AtomicU64>,
+    /// Counts only tests read (`Tally` is empty outside tests). They are
+    /// counts of calls, not of signatures:
+    /// - `ingests`: calls to the authority store's ingest, one for a
+    ///   record and one for a whole issuer-sync run. The store's own
+    ///   replay under its lock is inside that call and is not counted.
+    /// - `proof_calls`: times issuer-sync asked the approval module for a
+    ///   ticket proof. A call that fails at the ticket (a wrong secret)
+    ///   verifies no signature and is still one call.
+    /// - `verifier_attempts`: records this module handed to the record
+    ///   verifier: a seed's or a sync's chain record by record, a lone
+    ///   genesis on POST, a trial candidate, and, for a trial replay, the
+    ///   whole stored history counted before the replay starts, also when
+    ///   the replay stops early. One record can carry several signatures.
+    ingests: Tally,
+    proof_calls: Tally,
+    verifier_attempts: Arc<Tally>,
     #[cfg(test)]
     lines: Mutex<Vec<String>>,
     /// Test hooks: a store call made this much slower, and a record cap
@@ -1210,6 +1251,12 @@ struct Inner {
     ingest_delay: Mutex<Duration>,
     #[cfg(test)]
     sync_records: AtomicU64,
+    #[cfg(test)]
+    store_gate: Mutex<Option<StoreGate>>,
+    /// Tests only: stage 5 of a POST ignores the heavy class. A test turns
+    /// it on to show that its fairness checks then fail.
+    #[cfg(test)]
+    ignore_heavy_ingest: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone)]
@@ -1312,11 +1359,10 @@ fn verdict_outcome(verdict: &str) -> String {
 /// when it does not replay to the given head: the history moved between
 /// the two reads, or the register is damaged. Either way the caller
 /// answers busy and the store decides on its own replay.
-fn build_state(history: &PublicHistory, head: &HeadStatus, verified: &AtomicU64) -> Option<NativeState> {
-    verified.fetch_add(
-        (history.chain.len() + history.evidence.len() + usize::from(history.handoff.is_some())) as u64,
-        Ordering::Relaxed,
-    );
+fn build_state(history: &PublicHistory, head: &HeadStatus, attempts: &Tally) -> Option<NativeState> {
+    // The whole history, counted before the replay: an early stop is not
+    // subtracted.
+    attempts.add((history.chain.len() + history.evidence.len() + usize::from(history.handoff.is_some())) as u64);
     let mut state = match history.pin {
         Some((seq, digest)) => NativeState::with_pin(seq, digest),
         None => NativeState::new(),
@@ -1403,10 +1449,10 @@ enum Checked {
 }
 
 /// Verifies a chain from an empty state. Every record must be `accepted`.
-fn verify_chain(chain: &[Signed], classical_sound: bool, verified: &AtomicU64) -> Checked {
+fn verify_chain(chain: &[Signed], classical_sound: bool, attempts: &Tally) -> Checked {
     let mut state = NativeState::new();
     for rec in chain {
-        verified.fetch_add(1, Ordering::Relaxed);
+        attempts.add(1);
         let verdict = state.observe(&rec.record, &rec.sigs, classical_sound);
         if verdict != "accepted" {
             return Checked::Refused(if verdict.starts_with("rejected:") {
@@ -1467,15 +1513,19 @@ impl NativeHistory {
                 cache: Mutex::new(Cache::default()),
                 synced: Mutex::new(HashMap::new()),
                 now_override: AtomicU64::new(0),
-                ingests: AtomicU64::new(0),
-                proofs: AtomicU64::new(0),
-                verified: Arc::new(AtomicU64::new(0)),
+                ingests: Tally::default(),
+                proof_calls: Tally::default(),
+                verifier_attempts: Arc::new(Tally::default()),
                 #[cfg(test)]
                 lines: Mutex::new(Vec::new()),
                 #[cfg(test)]
                 ingest_delay: Mutex::new(Duration::ZERO),
                 #[cfg(test)]
                 sync_records: AtomicU64::new(0),
+                #[cfg(test)]
+                store_gate: Mutex::new(None),
+                #[cfg(test)]
+                ignore_heavy_ingest: std::sync::atomic::AtomicBool::new(false),
             }),
         })
     }
@@ -1585,21 +1635,36 @@ impl NativeHistory {
         }
     }
 
-    /// Nothing outside tests. A test makes the store call slower here,
-    /// inside the time the pacing measures.
-    async fn slow_store(&self) {
+    /// Nothing outside tests. Inside the time the pacing measures, and
+    /// while the request holds its worker, a test makes the store call
+    /// slower, or holds it at a barrier until the test lets it through.
+    async fn slow_store(&self, _xid: &[u8; 32]) {
         #[cfg(test)]
         {
             let delay = *lock(&self.inner.ingest_delay);
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
+            let gate = lock(&self.inner.store_gate)
+                .as_ref()
+                .filter(|g| g.xids.contains(_xid))
+                .map(|g| (Arc::clone(&g.arrived), Arc::clone(&g.release)));
+            if let Some((arrived, release)) = gate {
+                arrived.add_permits(1);
+                if let Ok(Ok(permit)) = tokio::time::timeout(StoreGate::LONGEST, release.acquire_owned()).await {
+                    permit.forget();
+                }
+            }
         }
     }
 
-    async fn ingest(&self, rec: &Signed) -> Result<identikey_keys::native_authority::Ingested, StoreError> {
-        self.inner.ingests.fetch_add(1, Ordering::SeqCst);
-        self.slow_store().await;
+    async fn ingest(
+        &self,
+        xid: &[u8; 32],
+        rec: &Signed,
+    ) -> Result<identikey_keys::native_authority::Ingested, StoreError> {
+        self.inner.ingests.add(1);
+        self.slow_store(xid).await;
         self.inner
             .store
             .ingest_candidate(&rec.record, &rec.sigs, self.inner.config.classical_sound, None)
@@ -1823,7 +1888,7 @@ impl NativeHistory {
                 // One record, verified here and not on a trial worker
                 // (design section 5, stage 3). What bounds it is the
                 // writes in flight and the source's rate.
-                self.inner.verified.fetch_add(1, Ordering::Relaxed);
+                self.inner.verifier_attempts.add(1);
                 let alone = entry.clone();
                 let alone = tokio::task::spawn_blocking(move || {
                     NativeState::new().observe(&alone.record, &alone.sigs, sound)
@@ -1877,7 +1942,7 @@ impl NativeHistory {
                     let bytes = history_bytes(&history);
                     let for_build = head.clone();
                     let started = Instant::now();
-                    let counter = Arc::clone(&self.inner.verified);
+                    let counter = Arc::clone(&self.inner.verifier_attempts);
                     let built =
                         tokio::task::spawn_blocking(move || build_state(&history, &for_build, &counter))
                             .await
@@ -1897,14 +1962,16 @@ impl NativeHistory {
                         .or_insert(Pace {
                             next: Instant::now(),
                             replay: Some(replay),
+                            #[cfg(test)]
                             took: Duration::ZERO,
+                            #[cfg(test)]
                             spacing: Duration::ZERO,
                         });
                     lock(&self.inner.cache).put(xid, state.clone(), head.clone(), bytes, limits);
                     state
                 }
             };
-            self.inner.verified.fetch_add(1, Ordering::Relaxed);
+            self.inner.verifier_attempts.add(1);
             let candidate = entry.clone();
             let observed = tokio::task::spawn_blocking(move || {
                 let mut state = state;
@@ -1957,7 +2024,12 @@ impl NativeHistory {
             if let Some(wait) = wait {
                 return plain(StatusCode::TOO_MANY_REQUESTS, "refused:xid-busy", Some(wait));
             }
+            // A heavy identity takes the pool's one heavy slot as well as
+            // a worker, so heavy ingests run one at a time and a worker is
+            // left for light identities.
             let heavy = self.heavy(&xid, &head);
+            #[cfg(test)]
+            let heavy = heavy && !self.inner.ignore_heavy_ingest.load(Ordering::SeqCst);
             let Some(slot) = self.inner.ingest.enter(heavy, limits.queue_wait).await else {
                 return plain(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -1966,7 +2038,7 @@ impl NativeHistory {
                 );
             };
             let started = Instant::now();
-            let ingested = self.ingest(&entry).await;
+            let ingested = self.ingest(&xid, &entry).await;
             let took = started.elapsed();
             drop(slot);
             let spacing = limits.spacing_after(took);
@@ -1975,7 +2047,9 @@ impl NativeHistory {
                 Pace {
                     next: Instant::now() + spacing,
                     replay: Some(took),
+                    #[cfg(test)]
                     took,
+                    #[cfg(test)]
                     spacing,
                 },
             );
@@ -2139,7 +2213,7 @@ impl NativeHistory {
         // is read or written for this XID.
         let sound = self.inner.config.classical_sound;
         let chain = bundle.chain.clone();
-        let counter = Arc::clone(&self.inner.verified);
+        let counter = Arc::clone(&self.inner.verifier_attempts);
         let checked = tokio::task::spawn_blocking(move || verify_chain(&chain, sound, &counter)).await;
         match checked {
             Ok(Checked::Ok(_)) => {}
@@ -2315,7 +2389,7 @@ impl NativeHistory {
         let result = if evidence {
             let mut result = Ok(());
             for rec in missing {
-                let ingested = self.ingest(rec).await.map_err(busy);
+                let ingested = self.ingest(xid, rec).await.map_err(busy);
                 match ingested.map(|i| i.outcome) {
                     Ok(Outcome::Accepted | Outcome::Duplicate) => {}
                     Ok(other) => {
@@ -2333,8 +2407,8 @@ impl NativeHistory {
             // Issuer-sync: all of the missing records or none (review B5).
             // A provider left at a head in the middle of the chain could
             // still authorize a key the person has since removed.
-            self.inner.ingests.fetch_add(1, Ordering::SeqCst);
-            self.slow_store().await;
+            self.inner.ingests.add(1);
+            self.slow_store(xid).await;
             let run: Vec<(&[u8], &[RawSig])> = missing
                 .iter()
                 .map(|r| (r.record.as_slice(), r.sigs.as_slice()))
@@ -2359,7 +2433,9 @@ impl NativeHistory {
                 Pace {
                     next: Instant::now() + spacing,
                     replay,
+                    #[cfg(test)]
                     took,
+                    #[cfg(test)]
                     spacing,
                 },
             );
@@ -2431,7 +2507,7 @@ impl NativeHistory {
     async fn sync(&self, proof: TicketProof, request: SyncRequest, secret: Vec<u8>) -> bool {
         let now = self.now();
         // Steps 2 to 4, in the approval module.
-        self.inner.proofs.fetch_add(1, Ordering::Relaxed);
+        self.inner.proof_calls.add(1);
         let Some(proved) = proof(ProofRequest {
             tkt: request.tkt,
             app_secret: secret,
@@ -2488,7 +2564,7 @@ impl NativeHistory {
         let sound = self.inner.config.classical_sound;
         let ast = hex(&proved.ast);
         let to_check = chain.clone();
-        let counter = Arc::clone(&self.inner.verified);
+        let counter = Arc::clone(&self.inner.verifier_attempts);
         let verified = tokio::task::spawn_blocking(move || match verify_chain(&to_check, sound, &counter) {
             Checked::Ok(state) => {
                 let summary = state.summary(sound);
@@ -2650,7 +2726,7 @@ impl NativeHistory {
     }
 
     pub(crate) fn ingest_calls(&self) -> u64 {
-        self.inner.ingests.load(Ordering::SeqCst)
+        self.inner.ingests.get()
     }
 
     #[allow(dead_code)]
@@ -2662,12 +2738,43 @@ impl NativeHistory {
         self.guard(xid)
     }
 
-    /// Ticket proofs asked for, and records whose signatures the host
-    /// checked.
+    /// Proof calls and record-verifier attempts, as `Inner` defines
+    /// them. They count calls this module made. They are not a count of
+    /// signature checks: a proof call can fail before any signature, a
+    /// replay is counted whole before it runs, and the store's own
+    /// replay is not in them.
     pub(crate) fn work(&self) -> (u64, u64) {
+        (self.inner.proof_calls.get(), self.inner.verifier_attempts.get())
+    }
+
+    /// Puts a barrier in the store call of these identities, or with
+    /// `None` takes it away. Returns the two ends: `arrived` gains a
+    /// permit for each call that reached the barrier, and each permit
+    /// added to `release` lets one through.
+    pub(crate) fn gate_store(&self, xids: Option<Vec<[u8; 32]>>) -> (Arc<Semaphore>, Arc<Semaphore>) {
+        let arrived = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        *lock(&self.inner.store_gate) = xids.map(|xids| StoreGate {
+            xids,
+            arrived: Arc::clone(&arrived),
+            release: Arc::clone(&release),
+        });
+        (arrived, release)
+    }
+
+    pub(crate) fn ignore_heavy_ingest(&self, on: bool) {
+        self.inner.ignore_heavy_ingest.store(on, Ordering::SeqCst);
+    }
+
+    /// The store pool as it is now: workers free, whether the one heavy
+    /// slot is free, and how many requests wait (light, heavy).
+    pub(crate) fn ingest_pool(&self) -> (usize, bool, usize, usize) {
+        let pool = &self.inner.ingest;
         (
-            self.inner.proofs.load(Ordering::Relaxed),
-            self.inner.verified.load(Ordering::Relaxed),
+            pool.workers.available_permits(),
+            pool.heavy.available_permits() == 1,
+            pool.waiting[0].load(Ordering::SeqCst),
+            pool.waiting[1].load(Ordering::SeqCst),
         )
     }
 

@@ -574,8 +574,14 @@ impl NativeAuthority {
     /// stored or none is. Each must be `accepted` on what the store holds
     /// and the records before it in the run. The first that is not stops
     /// the run, nothing is written (not the enrollment either), and its
-    /// outcome is returned. A lock timeout, a failed insert and a failed
-    /// commit leave nothing behind as well.
+    /// outcome is returned. A lock timeout, a failed insert, and a commit
+    /// the database refuses leave nothing behind as well.
+    ///
+    /// One error does not say that: a connection lost while the database
+    /// acknowledges the commit. The caller gets an error and cannot know
+    /// whether the run was stored. Nothing fallible runs after the
+    /// commit, so that is the only case in which an `Err` from this
+    /// function may stand beside stored records.
     ///
     /// This is for a caller that must not leave the store at a head in
     /// the middle of what it was given (issuer-sync). It costs one replay
