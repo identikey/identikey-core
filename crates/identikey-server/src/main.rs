@@ -32,6 +32,9 @@ mod native_history;
 #[cfg(test)]
 #[path = "native_history_tests.rs"]
 mod native_history_tests;
+#[cfg(test)]
+#[path = "native_history_vectors.rs"]
+mod native_history_vectors;
 mod pages;
 mod passkey_metadata;
 mod webauthn;

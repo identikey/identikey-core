@@ -190,7 +190,7 @@ impl Ident {
         }
     }
 
-    fn ops(&self) -> Vec<Value> {
+    pub(crate) fn ops(&self) -> Vec<Value> {
         vec![op("ed25519", &public(&self.device), &["auth"])]
     }
 
