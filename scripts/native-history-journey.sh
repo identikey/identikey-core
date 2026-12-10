@@ -21,17 +21,26 @@
 #              (default postgres://$PGUSER-or-$USER@localhost:5432)
 # NHJ_KEEP=1   keep the work directory and the databases
 #
-# WAITS FOR STAGE 2 (the desktop client). The driver for these is the set
-# of ignored tests in identikey-desktop `native_resolution.rs`, which this
-# script will run with `cargo test -- --ignored` once they exist:
-#   - setup and publish from a wallet; the mark; publish with a host down
-#   - every freshness run (threshold, stale host, disagreement, relocation,
-#     document withheld, stale-backup restore)
-#   - every evidence publication run and the former-host runs
-#   - "Provider behind": the OP as the fourth process, `stale-state`, then
-#     issuer-sync, then `approved`. The same sequence already runs in
-#     process, against the real approval routes, in the server test
-#     `stale_state_then_synced_then_approved`.
+# STAGE 2, the wallet runs. After the checks above the script starts a
+# fourth host and runs the desktop client's journey tests against the four
+# hosts over TLS: the ignored `journey_*` tests of identikey-desktop
+# `src-tauri/src/native_resolution.rs`. Each is the same scenario the
+# client runs against an in-memory host in its unit tests: setup and
+# publish, the mark, a host down, the threshold, a stale host and a stale
+# backup, disagreement and evidence publication, relocation, a withheld
+# document, and the former-host runs. The client's wallet is in a
+# temporary directory. Faults (a host down, a dropped POST, a changed
+# reply) are made at the client's network boundary.
+#
+# NHJ_WALLET=0        skip the wallet runs
+# NHJ_TRACE=1         print every request of the wallet runs into wallet.log
+# IDENTIKEY_DESKTOP   the identikey-desktop checkout (default: beside this one)
+#
+# NOT RUN HERE: "Provider behind" over HTTP (the OP as a fifth process,
+# `stale-state`, issuer-sync, `approved`). The same sequence runs in
+# process, against the real approval routes, in the server test
+# `stale_state_then_synced_then_approved`, and the client's half runs in
+# the desktop tests `issuer_sync_*` and `stale_state_*`.
 
 set -euo pipefail
 
@@ -41,7 +50,7 @@ VECTORS="$PROTOCOL/docs/standards/vectors/native-history-service-v1/native-histo
 PG="${NHJ_PG:-postgres://${PGUSER:-$USER}@localhost:5432}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/native-history-journey.XXXXXX")"
 RUN="nhj_$$"
-HOSTS=(a b c)
+HOSTS=(a b c d)
 PIDS=()
 PASSED=0
 
@@ -126,6 +135,7 @@ start_host() {
   # A clean environment: the host gets its database, its base, and nothing
   # else. No wrap key, signing key, salt, or any other setting of the OP.
   env -i PATH="$PATH" IDENTIKEY_NATIVE_HISTORY_BASE="${BASES[$i]}" DATABASE_URL="$PG/${RUN}_$h" \
+    ${HOST_LIMITS:+IDENTIKEY_NATIVE_HISTORY_LIMITS="$HOST_LIMITS"} \
     "$BIN" native-history serve --bind "127.0.0.1:${PORT[$i]}" \
     --tls-cert "$WORK/$h.pem" --tls-key "$WORK/$h.key" >>"$WORK/$h.log" 2>&1 &
   PIDS[$i]=$!
@@ -171,8 +181,10 @@ wait_ready() {
   fail "host ${HOSTS[$i]} did not come up"
 }
 
-for i in 0 1 2; do
-  h=${HOSTS[$i]}
+BASES[3]="https://host-d.native-history.test"
+HOST_LIMITS=""
+make_host() {
+  local i=$1 h=${HOSTS[$1]}
   NAME[$i]="${BASES[$i]#https://}"
   PORT[$i]="$(free_port)"
   createdb "${RUN}_$h"
@@ -182,7 +194,8 @@ for i in 0 1 2; do
   openssl x509 -req -in "$WORK/$h.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial \
     -days 2 -extfile "$WORK/$h.ext" -out "$WORK/$h.pem" 2>/dev/null
   start_host "$i"
-done
+}
+for i in 0 1 2; do make_host "$i"; done
 for i in 0 1 2; do wait_ready "$i"; done
 
 expect() { # name, wanted status, got status, wanted body file
@@ -292,7 +305,42 @@ fi
 LC_ALL=C grep -aq "must be unset or exactly 1" "$WORK/boot.log" && fail "an unset flag was refused"
 pass "an empty, padded or invalid base, limit or flag stops the boot (12 cases); an unset flag does not"
 
+# 10. Stage 2: the desktop client against four hosts.
+if [ "${NHJ_WALLET:-1}" = 1 ]; then
+  DESKTOP="${IDENTIKEY_DESKTOP:-$ROOT/../identikey-desktop}"
+  [ -f "$DESKTOP/src-tauri/Cargo.toml" ] || fail "no identikey-desktop at $DESKTOP (set IDENTIKEY_DESKTOP, or NHJ_WALLET=0 to skip)"
+  # Every run comes from one source address and makes new identities, so
+  # the per-source and new-identity allowances are raised here. They are
+  # kept in memory, so the hosts start again with new counters. The least
+  # space between two writes for one identity stays at its default, so
+  # the client still has to wait out `refused:xid-busy` as the standard
+  # says. The factor on the last store call is set to 1: on a loaded
+  # machine 20 times a slow store is a wait of a minute for every record.
+  HOST_LIMITS="seeds_per_hour=3600,seeds_burst=100,writes_per_minute=6000,writes_burst=1000,reads_per_minute=60000,new_xids_per_hour=100000,new_xids_burst=10000,spacing_factor=1"
+  for i in 0 1 2; do kill "${PIDS[$i]}"; wait "${PIDS[$i]}" 2>/dev/null || true; start_host "$i"; done
+  make_host 3
+  for i in 0 1 2 3; do wait_ready "$i"; done
+  ADDRS=""
+  for i in 0 1 2 3; do ADDRS="$ADDRS 127.0.0.1:${PORT[$i]}"; done
+  say "running the desktop client's journey tests against four hosts"
+  (cd "$DESKTOP/src-tauri" && NHJ_BASES="${BASES[*]}" NHJ_ADDRS="$ADDRS" NHJ_CA="$WORK/ca.pem" \
+    cargo test --lib journey_ -- --ignored --test-threads=1 ${NHJ_TRACE:+--nocapture}) >"$WORK/wallet.log" 2>&1 || {
+    LC_ALL=C tail -n 60 "$WORK/wallet.log"
+    fail "the wallet runs"
+  }
+  # The runner's own count is the result. With NHJ_TRACE the test lines
+  # carry the trace, so the names are read apart from the verdict.
+  RAN="$(LC_ALL=C sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed; 0 failed.*/\1/p' "$WORK/wallet.log" | tail -n 1)"
+  [ -n "$RAN" ] && [ "$RAN" -ge 1 ] || { LC_ALL=C tail -n 20 "$WORK/wallet.log"; fail "no wallet run was found"; }
+  LC_ALL=C sed -n 's/^test native_resolution::tests::journey_\([a-z_]*\) .*/ok   wallet: \1/p' "$WORK/wallet.log"
+  PASSED=$((PASSED + RAN))
+  if LC_ALL=C grep -ahE '127\.0\.0\.1:[0-9]+' "$WORK"/?.log | LC_ALL=C grep -av 'listening' | LC_ALL=C grep -aq .; then
+    fail "a host log line holds a source address after the wallet runs"
+  fi
+  pass "no host log line holds a source address after the wallet runs"
+fi
+
 say
 say "$PASSED checks passed."
-say "WAITS FOR STAGE 2: wallet setup and publish, freshness, evidence publication,"
-say "former hosts, and the provider run (stale-state, issuer-sync, approved) over HTTP."
+[ "${NHJ_WALLET:-1}" = 1 ] || say "The wallet runs were skipped (NHJ_WALLET=0)."
+say "Not run over HTTP: the provider run (stale-state, issuer-sync, approved). See the head of this script."
