@@ -1836,6 +1836,17 @@ pub(crate) const URI_EDGES: &[(&str, Result<&str, &str>)] = &[
     ("https://[2001:db8::1]", Err("host")),
     ("https://", Err("syntax")),
     ("https://host-a.example:65536", Err("syntax")),
+    // Recheck C4: the port is 1 to 5 digits as written. A URL parser
+    // takes the next two and drops the port.
+    ("https://example.com:", Err("syntax")),
+    ("https://example.com:000443", Err("syntax")),
+    ("https://example.com:/x", Err("syntax")),
+    ("https://example.com:0000000", Err("syntax")),
+    ("https://example.com:+443", Err("syntax")),
+    ("https://example.com:44 3", Err("syntax")),
+    ("https://example.com:00443", Ok("https://example.com")),
+    ("https://example.com:08443/x", Ok("https://example.com:8443/x")),
+    ("https://example.com:1", Ok("https://example.com:1")),
     ("https://host-a.example:x", Err("syntax")),
     ("https://host-a.example//a", Err("syntax")),
     ("https://host-a.example/a\\b", Err("syntax")),

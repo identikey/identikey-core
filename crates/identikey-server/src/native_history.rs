@@ -137,9 +137,21 @@ pub fn declared_uri(raw: &str) -> Result<String, &'static str> {
             && !label.starts_with('-')
             && !label.ends_with('-')
     };
-    let written = authority.rsplit_once(':').map_or(authority, |(name, port)| {
-        if port.bytes().all(|b| b.is_ascii_digit()) { name } else { authority }
-    });
+    // The port is read from the written text: 1 to 5 digits, at most
+    // 65535. A URL parser takes `host:` and `host:000443` and repairs
+    // them; the standard does not.
+    let (written, port) = match authority.rsplit_once(':') {
+        Some((name, digits)) => {
+            if !(1..=5).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(if name.contains('[') || name.contains(':') { "host" } else { "syntax" });
+            }
+            match digits.parse::<u32>() {
+                Ok(n) if n <= 65_535 => (name, Some(n)),
+                _ => return Err("syntax"),
+            }
+        }
+        _ => (authority, None),
+    };
     if host.len() > 253
         || !written.eq_ignore_ascii_case(&host)
         || !host.split('.').all(label_ok)
@@ -150,7 +162,7 @@ pub fn declared_uri(raw: &str) -> Result<String, &'static str> {
         return Err("host");
     }
     let mut out = format!("https://{host}");
-    if let Some(port) = parsed.port() {
+    if let Some(port) = port.filter(|p| *p != 443) {
         out.push_str(&format!(":{port}"));
     }
     out.push_str(path.strip_suffix('/').unwrap_or(path));

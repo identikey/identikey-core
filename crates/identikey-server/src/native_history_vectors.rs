@@ -386,18 +386,19 @@ fn reader(m: &Material) -> Json {
             "expect": { "result": "fresh", "head": hx(&m.a.digest()), "rounds": 2, "why": "the new document declares another set, and that set gives its own two votes" } }),
         json!({ "name": "held-against-agreed", "held": b(&full(&[&m.b]), &[], doc),
             "replies": { BASE_A: ok(b(&full(&[&m.a]), &[], Some(&m.moved_doc))), BASE_B: ok(b(&full(&[&m.a]), &[], Some(&m.moved_doc))), BASE_C: silent() },
-            "expect": { "result": "conflict", "sets": [ { "shape": "E",
+            "then_the_new_set": { BASE_B: ok(b(&full(&[&m.a]), &[], Some(&m.moved_doc))), BASE_C: ok(b(&full(&[&m.a]), &[], Some(&m.moved_doc))), "https://host-d.native-history.test": silent() },
+            "expect": { "result": "conflict", "rounds": 2, "why": "the agreed head commits to a document that declares another set, so that set gives its own two votes first (9.1 step 6). Only then is the held chain compared (9.2). Without the second round's two votes the result is unavailable and no set is built", "sets": [ { "shape": "E",
                 "chain": full(&[&m.a]).iter().map(|r| hx(&r.digest())).collect::<Vec<_>>(),
                 "other": [hx(&m.b.digest())] } ] } }),
         json!({ "name": "held-differs-and-document-withheld", "held": b(&full(&[&m.b]), &[], doc),
             "replies": { BASE_A: ok(b(&full(&[&m.a]), &[], None)), BASE_B: ok(b(&full(&[&m.a]), &[], None)), BASE_C: silent() },
-            "expect": { "result": "document-missing", "why": "the read (9.1) ends at its step 6 before the held chain is compared (9.2). Nothing is stored and no set is kept. With the document present the same replies give conflict, shape E (held-against-agreed)" } }),
+            "expect": { "result": "document-missing", "why": "the read (9.1) ends at its step 6 before the held chain is compared (9.2). Nothing is stored and no set is kept. Supplying the document does not by itself give conflict: the read would go on to the round of the new declared set, and the held chain is compared only after that round has given its own two votes (held-against-agreed)" } }),
         json!({ "name": "reply-for-another-xid-is-not-a-reply", "held": held_1,
             "replies": { BASE_A: ok(hx(&Ident::new(2, &three).bundle().to_bytes())), BASE_B: ok(b(&m.prefix, &[], doc)), BASE_C: silent() },
             "expect": { "result": "unavailable" } }),
     ];
     json!({
-        "note": "Reader cases (standard sections 9.1 and 9.2, in that order). `held` is the wallet's history file. Each reply is what one declared host returns. The declared set is read from the held document. NOT YET RUN: these expectations were written from the rules and no reader has executed them. The desktop client must reproduce them.",
+        "note": "Reader cases (standard sections 9.1 and 9.2, in that order). `held` is the wallet's history file. Each reply is what one declared host returns. The declared set is read from the held document. Where the agreed head's document declares another set, `then_the_new_set` holds the replies of that set's round; a host missing from it does not answer. The expectations were written from the rules; the desktop client's tests run them.",
         "declared": three,
         "cases": cases,
     })
