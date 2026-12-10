@@ -1,0 +1,21 @@
+ACCEPT
+
+Stage 1 as a whole, carrying forward rounds one through three and their accepted amendments; the three agreed test deferrals and B9 are excluded. Narrow review of core f24fb2d/1bba5f3 and protocol b6a4bbb. Required items: none.
+
+D-1 closed. `crates/identikey-server/src/native_history_tests.rs:3369,3490` sends real POSTs. Slow earlier writes establish heavy status through the host's measured duration, not a classification flag. The first holds a worker and the heavy slot at the barrier; the second queues without a worker; the third gets immediate 503/refused:busy with Retry-After; the light write gets 200/accepted before release; the second expires with 503. Rows are [2,2,2,3] before release and [3,3,2,3] after release and resend. The bypass scene actually runs: two ingests enter, both workers are occupied, the light write gets 503 and stores nothing, and the second cannot answer before release. Removing production heavy admission would fail the normal scene's assertions. Precisely, the barrier is in the host's ingest wrapper immediately before `NativeAuthority::ingest_candidate`, not inside a database transaction; that suffices for the requested worker-admission evidence, not a long-replay benchmark.
+
+Hook boundaries checked: `native_history.rs:1101,1107,1254,1258,1525,1527,1642,2031,2720` and `main.rs:32`. StoreGate/type/timeout, fields, initialization, waiting code, bypass expression and all accessors are test-only. Production's slow_store is an empty async function. No environment variable, setting or production route can enable either hook. `Pace.took`/`spacing` and the Tally atomic storage/increments/readers are test-only; admission still reads next/replay and real pool counters, not diagnostics. Counter names/comments now correctly describe proof calls and verifier attempts, including precharged replay and excluded store replay.
+
+Runtime diff: no changed admission, verification, storage or response behavior outside tests and diagnostic gating. Passing xid into the ingest wrapper has no production effect. Diagnostic atomics/pace storage are removed; see the residual wrapper overhead below. The keys change is comment-only.
+
+Documentation: `native_authority.rs:578` now distinguishes a refused commit from a lost acknowledgement. `crates/identikey-server/docs/native-history-host.md:117,244` supplies range consequences/capacity guidance and POST/seed post-storage 500 uncertainty. Protocol section 8.1 describes read-back/resend without promising automatic retries of every 500. These close round three's substantive requests; one receipt wording ambiguity remains below.
+
+Nonblocking follow-ups
+
+- `crates/identikey-server/src/native_history_tests.rs:3437`: replace the fixed 200 ms sleep with bounded observation of the second request queued/arrived; the 400 ms immediate-refusal bound can also flake on a loaded runner. Current assertions fail safely rather than falsely proving fairness.
+- `crates/identikey-server/src/native_history.rs:1245,1518,1945`: production retains Arc<Tally> allocation and clone/drop refcounts although Tally contains no counter. Gate that wrapper too if claiming all diagnostic overhead is gone; no admission correctness issue.
+- `protocol/docs/standards/identikey-native-history-service-v1.md:493`: qualify “A receipt is never written from an error” as no successful/done/exact receipt or publication mark from an error alone. Read literally it conflicts with r5 section 7.2's failed host in the receipt. Keep failure reporting and mandatory successful read-back intact; the uncertainty guidance itself is correct.
+
+Validation: `cargo test -p identikey-server --bin identikey-server -- native_history` PASS: 42 passed, 0 failed, 0 ignored, 213 filtered, 9.28 s (includes normal and bypass scenes). `cargo build -p identikey-server` PASS, no warnings emitted.
+
+Not checked: no broad regression re-review, separate source mutation, real long-chain saturation/benchmark, keys test rerun, desktop/publisher implementation, journey, deployment, or previously deferred tests. Tests used the configured sqlx test databases; no manual access to identikey-local or port 8070. The other agent's journey script was neither run nor edited. No source edits, stash, reset, checkout or clean. Only this review file is committed.
