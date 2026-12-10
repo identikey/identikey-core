@@ -735,12 +735,56 @@ impl Default for Limits {
 
 pub const LIMITS_ENV: &str = "IDENTIKEY_NATIVE_HISTORY_LIMITS";
 
+/// Every limit an operator may set, with the lowest and the highest
+/// value the host starts with. A value outside its range stops the boot.
+/// The ranges are this host's and are not part of the wire. A lowest
+/// value of 0 is given only where 0 closes the host to that work (no
+/// evidence kept, no new identity, nothing cached); no 0 removes a bound.
+pub const LIMIT_RANGES: &[(&str, u64, u64)] = &[
+    ("post_body", 1_024, 1_048_576),
+    ("seed_body", 1_024, 268_435_456),
+    ("seed_records", 1, 16_384),
+    ("writes_per_minute", 1, 6_000),
+    ("writes_burst", 1, 1_000),
+    ("seeds_per_hour", 1, 3_600),
+    ("seeds_burst", 1, 100),
+    ("reads_per_minute", 1, 60_000),
+    ("writes_in_flight", 1, 256),
+    ("reads_in_flight", 1, 1_024),
+    ("trial_workers", 1, 64),
+    ("trial_queue", 1, 1_024),
+    ("ingest_workers", 1, 64),
+    ("ingest_queue", 1, 1_024),
+    ("seed_queue", 1, 64),
+    ("queue_wait_ms", 100, 60_000),
+    ("heavy_replay_ms", 1, 10_000),
+    ("heavy_records", 1, 4_096),
+    ("spacing_min_ms", 10, 3_600_000),
+    ("spacing_factor", 0, 1_000),
+    ("evidence_per_hour", 1, 3_600),
+    ("evidence_burst", 1, 1_000),
+    ("evidence_held", 0, 1_024),
+    ("evidence_host_per_hour", 1, 1_000_000),
+    ("new_xids_per_hour", 1, 100_000),
+    ("new_xids_burst", 1, 10_000),
+    ("native_xids", 0, 10_000_000),
+    ("cache_states", 0, 1_000_000),
+    ("cache_mib", 0, 16_384),
+];
+
+/// The most request bodies in flight may hold together: the writes in
+/// flight times the seed body.
+pub const MAX_BODY_BYTES_IN_FLIGHT: u64 = 8 * 1024 * 1024 * 1024;
+
+/// The longest the host makes one identity wait between two writes.
+pub const MAX_SPACING: Duration = Duration::from_secs(3_600);
+
 impl Limits {
     /// The defaults, changed by `name=value` pairs separated by commas
     /// (design section 5: every value is a default an operator may
-    /// change). An unknown name, a value that is not a whole number, a
-    /// zero where the host needs at least one, or an empty setting stops
-    /// the boot.
+    /// change). The boot stops on an empty setting, an unknown or
+    /// repeated name, a value that is not a whole number, a value outside
+    /// `LIMIT_RANGES`, and a combination `check` refuses.
     pub fn from_spec(spec: Option<&str>) -> Result<Self, BoxError> {
         let mut limits = Self::default();
         let Some(spec) = spec else {
@@ -748,26 +792,33 @@ impl Limits {
         };
         let minute = Duration::from_secs(60);
         let hour = Duration::from_secs(3_600);
+        let mut seen: Vec<&str> = Vec::new();
         for pair in spec.split(',') {
             let (name, value) = pair
                 .split_once('=')
                 .ok_or_else(|| format!("{LIMITS_ENV}: `{pair}` is not name=value"))?;
+            let Some((_, low, high)) = LIMIT_RANGES.iter().find(|(known, _, _)| *known == name) else {
+                return Err(format!("{LIMITS_ENV}: unknown limit `{name}`").into());
+            };
+            if seen.contains(&name) {
+                return Err(format!("{LIMITS_ENV}: `{name}` is set twice").into());
+            }
+            seen.push(name);
+            // Digits only: no sign, no space, nothing a parser would repair.
+            if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("{LIMITS_ENV}: `{name}` needs a whole number").into());
+            }
             let n: u64 = value
                 .parse()
-                .map_err(|_| format!("{LIMITS_ENV}: `{name}` needs a whole number"))?;
-            let size = usize::try_from(n).map_err(|_| format!("{LIMITS_ENV}: `{name}` is too large"))?;
-            let rate = n as f64;
-            let ms = Duration::from_millis(n);
-            // Counts the host cannot run without.
-            let needs_one = !matches!(
-                name,
-                "trial_queue" | "ingest_queue" | "seed_queue" | "queue_wait_ms" | "spacing_min_ms"
-                    | "spacing_factor" | "heavy_replay_ms" | "heavy_records" | "evidence_held"
-                    | "native_xids" | "cache_states" | "cache_mib"
-            );
-            if needs_one && n == 0 {
-                return Err(format!("{LIMITS_ENV}: `{name}` must be at least 1").into());
+                .map_err(|_| format!("{LIMITS_ENV}: `{name}` must be from {low} to {high}"))?;
+            if n < *low || n > *high {
+                return Err(format!("{LIMITS_ENV}: `{name}` must be from {low} to {high}").into());
             }
+            // Every range fits in 32 bits, so none of these can truncate.
+            let size = usize::try_from(n).map_err(|_| format!("{LIMITS_ENV}: `{name}` is too large"))?;
+            let small = u32::try_from(n).map_err(|_| format!("{LIMITS_ENV}: `{name}` is too large"))?;
+            let rate = f64::from(small);
+            let ms = Duration::from_millis(n);
             match name {
                 "post_body" => limits.post_body = size,
                 "seed_body" => limits.seed_body = size,
@@ -788,10 +839,7 @@ impl Limits {
                 "heavy_replay_ms" => limits.heavy_replay = ms,
                 "heavy_records" => limits.heavy_records = n,
                 "spacing_min_ms" => limits.spacing_min = ms,
-                "spacing_factor" => {
-                    limits.spacing_factor =
-                        u32::try_from(n).map_err(|_| format!("{LIMITS_ENV}: `{name}` is too large"))?;
-                }
+                "spacing_factor" => limits.spacing_factor = small,
                 "evidence_per_hour" => limits.evidence = (rate, limits.evidence.1, hour),
                 "evidence_burst" => limits.evidence.1 = rate,
                 "evidence_held" => limits.evidence_held = n,
@@ -800,11 +848,61 @@ impl Limits {
                 "new_xids_burst" => limits.new_xids.1 = rate,
                 "native_xids" => limits.native_xids = n,
                 "cache_states" => limits.cache_states = size,
-                "cache_mib" => limits.cache_bytes = size.saturating_mul(1024 * 1024),
+                "cache_mib" => {
+                    limits.cache_bytes = size
+                        .checked_mul(1024 * 1024)
+                        .ok_or_else(|| format!("{LIMITS_ENV}: `{name}` is too large for this machine"))?;
+                }
                 _ => return Err(format!("{LIMITS_ENV}: unknown limit `{name}`").into()),
             }
         }
+        limits.check()?;
         Ok(limits)
+    }
+
+    /// What must hold between limits, whichever of them were set. Each
+    /// rule keeps a bound from being emptied by another setting.
+    pub fn check(&self) -> Result<(), BoxError> {
+        let refuse = |why: &str| -> Result<(), BoxError> { Err(format!("{LIMITS_ENV}: {why}").into()) };
+        // Pacing never reaches zero, whatever the factor is.
+        if self.spacing_min < Duration::from_millis(10) {
+            return refuse("`spacing_min_ms` must be at least 10: two writes to one identity are always spaced");
+        }
+        if self.spacing_min > MAX_SPACING {
+            return refuse("`spacing_min_ms` is over an hour");
+        }
+        if self.seed_body < self.post_body {
+            return refuse("`seed_body` must not be under `post_body`");
+        }
+        let held = (self.writes_in_flight as u64).checked_mul(self.seed_body as u64);
+        if held.is_none_or(|bytes| bytes > MAX_BODY_BYTES_IN_FLIGHT) {
+            return refuse("`writes_in_flight` times `seed_body` is over 8 GiB of request bodies in memory");
+        }
+        // A burst over the rate would let the first window through unrated.
+        for (rate, burst, burst_name, rate_name) in [
+            (self.writes.0, self.writes.1, "writes_burst", "writes_per_minute"),
+            (self.seeds.0, self.seeds.1, "seeds_burst", "seeds_per_hour"),
+            (self.evidence.0, self.evidence.1, "evidence_burst", "evidence_per_hour"),
+            (self.new_xids.0, self.new_xids.1, "new_xids_burst", "new_xids_per_hour"),
+        ] {
+            if burst > rate {
+                return Err(format!("{LIMITS_ENV}: `{burst_name}` must not be over `{rate_name}`").into());
+            }
+        }
+        if self.evidence.0 > self.evidence_host.0 {
+            return refuse("`evidence_per_hour` must not be over `evidence_host_per_hour`");
+        }
+        Ok(())
+    }
+
+    /// The wait before the next write to an identity, after a store call
+    /// that took `took`: the minimum, or the factor times `took` when that
+    /// is longer, and never over an hour. No step of it can overflow.
+    pub(crate) fn spacing_after(&self, took: Duration) -> Duration {
+        took.checked_mul(self.spacing_factor)
+            .unwrap_or(MAX_SPACING)
+            .max(self.spacing_min)
+            .min(MAX_SPACING)
     }
 
     pub fn from_env() -> Result<Self, BoxError> {
@@ -972,6 +1070,9 @@ impl Cache {
 struct Pace {
     next: Instant,
     replay: Option<Duration>,
+    /// How long the last store call took, and the wait set after it.
+    took: Duration,
+    spacing: Duration,
 }
 
 // ---------------------------------------------------------------------
@@ -1094,8 +1195,21 @@ struct Inner {
     /// How many times the authority store's ingest was called. Tests
     /// read it to show a path never reached the store.
     ingests: AtomicU64,
+    /// Signature work the host itself did: ticket proofs asked for, and
+    /// records whose signatures it checked (a seed's or a sync's chain,
+    /// a lone genesis on POST, a trial replay and its candidate). The
+    /// store's own replay under the lock is not in these: it is one
+    /// ingest call.
+    proofs: AtomicU64,
+    verified: Arc<AtomicU64>,
     #[cfg(test)]
     lines: Mutex<Vec<String>>,
+    /// Test hooks: a store call made this much slower, and a record cap
+    /// for issuer-sync that a test can lift between two requests.
+    #[cfg(test)]
+    ingest_delay: Mutex<Duration>,
+    #[cfg(test)]
+    sync_records: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -1198,7 +1312,11 @@ fn verdict_outcome(verdict: &str) -> String {
 /// when it does not replay to the given head: the history moved between
 /// the two reads, or the register is damaged. Either way the caller
 /// answers busy and the store decides on its own replay.
-fn build_state(history: &PublicHistory, head: &HeadStatus) -> Option<NativeState> {
+fn build_state(history: &PublicHistory, head: &HeadStatus, verified: &AtomicU64) -> Option<NativeState> {
+    verified.fetch_add(
+        (history.chain.len() + history.evidence.len() + usize::from(history.handoff.is_some())) as u64,
+        Ordering::Relaxed,
+    );
     let mut state = match history.pin {
         Some((seq, digest)) => NativeState::with_pin(seq, digest),
         None => NativeState::new(),
@@ -1285,9 +1403,10 @@ enum Checked {
 }
 
 /// Verifies a chain from an empty state. Every record must be `accepted`.
-fn verify_chain(chain: &[Signed], classical_sound: bool) -> Checked {
+fn verify_chain(chain: &[Signed], classical_sound: bool, verified: &AtomicU64) -> Checked {
     let mut state = NativeState::new();
     for rec in chain {
+        verified.fetch_add(1, Ordering::Relaxed);
         let verdict = state.observe(&rec.record, &rec.sigs, classical_sound);
         if verdict != "accepted" {
             return Checked::Refused(if verdict.starts_with("rejected:") {
@@ -1308,6 +1427,18 @@ impl NativeHistory {
         limits: Limits,
         proof: Option<TicketProof>,
     ) -> Result<Self, BoxError> {
+        // A count a semaphore cannot hold is a configuration error, not a
+        // panic at boot.
+        for count in [
+            limits.writes_in_flight,
+            limits.reads_in_flight,
+            limits.trial_workers,
+            limits.ingest_workers,
+        ] {
+            if count > Semaphore::MAX_PERMITS {
+                return Err(format!("{LIMITS_ENV}: a count is too large to run").into());
+            }
+        }
         let store = NativeAuthority::new(pool);
         // Only the markers proved for this base. A host started under
         // another base serves none of the old ones.
@@ -1337,8 +1468,14 @@ impl NativeHistory {
                 synced: Mutex::new(HashMap::new()),
                 now_override: AtomicU64::new(0),
                 ingests: AtomicU64::new(0),
+                proofs: AtomicU64::new(0),
+                verified: Arc::new(AtomicU64::new(0)),
                 #[cfg(test)]
                 lines: Mutex::new(Vec::new()),
+                #[cfg(test)]
+                ingest_delay: Mutex::new(Duration::ZERO),
+                #[cfg(test)]
+                sync_records: AtomicU64::new(0),
             }),
         })
     }
@@ -1448,8 +1585,21 @@ impl NativeHistory {
         }
     }
 
+    /// Nothing outside tests. A test makes the store call slower here,
+    /// inside the time the pacing measures.
+    async fn slow_store(&self) {
+        #[cfg(test)]
+        {
+            let delay = *lock(&self.inner.ingest_delay);
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+
     async fn ingest(&self, rec: &Signed) -> Result<identikey_keys::native_authority::Ingested, StoreError> {
         self.inner.ingests.fetch_add(1, Ordering::SeqCst);
+        self.slow_store().await;
         self.inner
             .store
             .ingest_candidate(&rec.record, &rec.sigs, self.inner.config.classical_sound, None)
@@ -1670,6 +1820,10 @@ impl NativeHistory {
         };
         if verdict.is_none() {
             if seq == 1 {
+                // One record, verified here and not on a trial worker
+                // (design section 5, stage 3). What bounds it is the
+                // writes in flight and the source's rate.
+                self.inner.verified.fetch_add(1, Ordering::Relaxed);
                 let alone = entry.clone();
                 let alone = tokio::task::spawn_blocking(move || {
                     NativeState::new().observe(&alone.record, &alone.sigs, sound)
@@ -1723,8 +1877,9 @@ impl NativeHistory {
                     let bytes = history_bytes(&history);
                     let for_build = head.clone();
                     let started = Instant::now();
+                    let counter = Arc::clone(&self.inner.verified);
                     let built =
-                        tokio::task::spawn_blocking(move || build_state(&history, &for_build))
+                        tokio::task::spawn_blocking(move || build_state(&history, &for_build, &counter))
                             .await
                             .ok()
                             .flatten();
@@ -1742,11 +1897,14 @@ impl NativeHistory {
                         .or_insert(Pace {
                             next: Instant::now(),
                             replay: Some(replay),
+                            took: Duration::ZERO,
+                            spacing: Duration::ZERO,
                         });
                     lock(&self.inner.cache).put(xid, state.clone(), head.clone(), bytes, limits);
                     state
                 }
             };
+            self.inner.verified.fetch_add(1, Ordering::Relaxed);
             let candidate = entry.clone();
             let observed = tokio::task::spawn_blocking(move || {
                 let mut state = state;
@@ -1811,12 +1969,14 @@ impl NativeHistory {
             let ingested = self.ingest(&entry).await;
             let took = started.elapsed();
             drop(slot);
-            let spacing = limits.spacing_min.max(took * limits.spacing_factor);
+            let spacing = limits.spacing_after(took);
             lock(&self.inner.pace).insert(
                 xid,
                 Pace {
                     next: Instant::now() + spacing,
                     replay: Some(took),
+                    took,
+                    spacing,
                 },
             );
             let ingested = match ingested {
@@ -1979,7 +2139,8 @@ impl NativeHistory {
         // is read or written for this XID.
         let sound = self.inner.config.classical_sound;
         let chain = bundle.chain.clone();
-        let checked = tokio::task::spawn_blocking(move || verify_chain(&chain, sound)).await;
+        let counter = Arc::clone(&self.inner.verified);
+        let checked = tokio::task::spawn_blocking(move || verify_chain(&chain, sound, &counter)).await;
         match checked {
             Ok(Checked::Ok(_)) => {}
             Ok(Checked::Refused(outcome)) => {
@@ -2173,6 +2334,7 @@ impl NativeHistory {
             // A provider left at a head in the middle of the chain could
             // still authorize a key the person has since removed.
             self.inner.ingests.fetch_add(1, Ordering::SeqCst);
+            self.slow_store().await;
             let run: Vec<(&[u8], &[RawSig])> = missing
                 .iter()
                 .map(|r| (r.record.as_slice(), r.sigs.as_slice()))
@@ -2188,7 +2350,7 @@ impl NativeHistory {
         };
         let took = started.elapsed();
         lock(&self.inner.cache).entries.remove(xid);
-        let spacing = limits.spacing_min.max(took * limits.spacing_factor);
+        let spacing = limits.spacing_after(took);
         {
             let mut pace = lock(&self.inner.pace);
             let replay = pace.get(xid).and_then(|p| p.replay);
@@ -2197,6 +2359,8 @@ impl NativeHistory {
                 Pace {
                     next: Instant::now() + spacing,
                     replay,
+                    took,
+                    spacing,
                 },
             );
         }
@@ -2236,30 +2400,24 @@ async fn issuer_sync(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .and_then(|v| URL_SAFE_NO_PAD.decode(v).ok());
+    // Everything above was decided from the request alone and has a
+    // transport answer (413, 429, 503). From here, where the ticket is
+    // looked at, there are two answers and no other: `synced`, and
+    // `not-synced` with one status, one body and no header that varies.
     let request = read_sync(&data);
     drop(data);
-    if request
-        .as_ref()
-        .is_some_and(|r| r.chain.len() > svc.inner.limits.seed_records)
-    {
-        return empty(StatusCode::PAYLOAD_TOO_LARGE, None);
-    }
     let task = tokio::spawn(async move {
         let _permit = permit;
         let synced = match (request, secret) {
             (Some(request), Some(secret)) => svc.sync(proof, request, secret).await,
-            _ => Ok(false),
+            _ => false,
         };
-        match synced {
-            Ok(true) => {
-                svc.note("issuer-sync", "synced", None);
-                plain(StatusCode::OK, "synced", None)
-            }
-            Ok(false) => {
-                svc.note("issuer-sync", "not-synced", None);
-                plain(StatusCode::CONFLICT, "not-synced", None)
-            }
-            Err(resp) => resp,
+        if synced {
+            svc.note("issuer-sync", "synced", None);
+            plain(StatusCode::OK, "synced", None)
+        } else {
+            svc.note("issuer-sync", "not-synced", None);
+            plain(StatusCode::CONFLICT, "not-synced", None)
         }
     });
     task.await
@@ -2267,11 +2425,13 @@ async fn issuer_sync(
 }
 
 impl NativeHistory {
-    /// `Ok(false)` is `not-synced`, for every reason alike. `Err` is a
-    /// load refusal, which depends on the host and never on the XID.
-    async fn sync(&self, proof: TicketProof, request: SyncRequest, secret: Vec<u8>) -> Result<bool, Response> {
+    /// `false` is `not-synced`, for every reason alike: a refusal of the
+    /// ticket, of the chain, of what the store holds, a host with no
+    /// worker free, a store error. Nothing here has another answer.
+    async fn sync(&self, proof: TicketProof, request: SyncRequest, secret: Vec<u8>) -> bool {
         let now = self.now();
         // Steps 2 to 4, in the approval module.
+        self.inner.proofs.fetch_add(1, Ordering::Relaxed);
         let Some(proved) = proof(ProofRequest {
             tkt: request.tkt,
             app_secret: secret,
@@ -2281,7 +2441,7 @@ impl NativeHistory {
         })
         .await
         else {
-            return Ok(false);
+            return false;
         };
         // One request may pass step 4 for each ticket.
         let exp = ApprovalTranscript::from_bytes(&request.transcript)
@@ -2291,42 +2451,45 @@ impl NativeHistory {
             let mut used = lock(&self.inner.synced);
             used.retain(|_, until| *until >= now);
             if used.insert(request.tkt, exp.max(now)).is_some() {
-                return Ok(false);
+                return false;
             }
         }
-        // Step 5. Shape, no signature work.
+        // Step 5. Shape, no signature work. The record cap is checked
+        // here, after the ticket's one sync was spent at step 4.
         let chain = request.chain;
+        if chain.len() > self.sync_record_cap() {
+            return false;
+        }
         let Some(last) = chain.last() else {
-            return Ok(false);
+            return false;
         };
         for (index, rec) in chain.iter().enumerate() {
             let shaped = rec.well_formed()
                 && fields(&rec.record)
                     .is_some_and(|f| f.xid == proved.xid && f.seq == index as u64 + 1);
             if !shaped {
-                return Ok(false);
+                return false;
             }
         }
         if last.digest() != proved.ast {
-            return Ok(false);
+            return false;
         }
         let listed = fields(&last.record)
             .is_some_and(|f| lists_auth_key(&f.value, &proved.key_alg, &proved.key, now));
         if !listed {
-            return Ok(false);
+            return false;
         }
         // Step 6. Verify from an empty state on the seed worker.
+        // No worker in time is `not-synced` too: the ticket is spent, and a
+        // 503 here would be a third answer given only to a proved caller.
         let Some(_slot) = self.inner.seed.enter(false, self.inner.limits.queue_wait).await else {
-            return Err(plain(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "refused:busy",
-                Some(Duration::from_secs(1)),
-            ));
+            return false;
         };
         let sound = self.inner.config.classical_sound;
         let ast = hex(&proved.ast);
         let to_check = chain.clone();
-        let verified = tokio::task::spawn_blocking(move || match verify_chain(&to_check, sound) {
+        let counter = Arc::clone(&self.inner.verified);
+        let verified = tokio::task::spawn_blocking(move || match verify_chain(&to_check, sound, &counter) {
             Checked::Ok(state) => {
                 let summary = state.summary(sound);
                 summary.status == "active" && summary.authority.as_deref() == Some(ast.as_str())
@@ -2336,21 +2499,32 @@ impl NativeHistory {
         .await
         .unwrap_or(false);
         if !verified {
-            return Ok(false);
+            return false;
         }
         // Steps 7 and 8. The first read of anything held for the XID.
         // Every refusal from here is `not-synced`: a refusal that named
         // the new-XID allowance would say the provider held nothing.
         match self.bring(&proved.xid, &chain, false).await {
-            Ok(()) => Ok(true),
-            Err(Stop::Answer(_, _)) => Ok(false),
+            Ok(()) => true,
+            Err(Stop::Answer(_, _)) => false,
             // A store error as well: 500 would be a third answer, given
             // only after the proof and only on some states of the store.
             Err(Stop::Store(_)) => {
                 tracing::error!("native-history store error in issuer-sync");
-                Ok(false)
+                false
             }
         }
+    }
+
+    fn sync_record_cap(&self) -> usize {
+        #[cfg(test)]
+        {
+            let forced = self.inner.sync_records.load(Ordering::Relaxed);
+            if forced != 0 {
+                return forced as usize;
+            }
+        }
+        self.inner.limits.seed_records
     }
 }
 
@@ -2488,8 +2662,129 @@ impl NativeHistory {
         self.guard(xid)
     }
 
+    /// Ticket proofs asked for, and records whose signatures the host
+    /// checked.
+    pub(crate) fn work(&self) -> (u64, u64) {
+        (
+            self.inner.proofs.load(Ordering::Relaxed),
+            self.inner.verified.load(Ordering::Relaxed),
+        )
+    }
+
+    pub(crate) fn slow_store_by(&self, delay: Duration) {
+        *lock(&self.inner.ingest_delay) = delay;
+    }
+
+    /// 0 lifts it: the host's own cap applies again.
+    pub(crate) fn cap_sync_records(&self, cap: u64) {
+        self.inner.sync_records.store(cap, Ordering::Relaxed);
+    }
+
+    /// How long the last store call for the XID took, the wait set after
+    /// it, and how much of that wait is left.
+    pub(crate) fn pace_of(&self, xid: &[u8; 32]) -> Option<(Duration, Duration, Duration)> {
+        lock(&self.inner.pace)
+            .get(xid)
+            .map(|p| (p.took, p.spacing, p.next.saturating_duration_since(Instant::now())))
+    }
+
+    /// Takes every free worker of a pool (`trial`, `ingest`, `seed`) or
+    /// every free in-flight slot (`writes`), as running work would.
+    pub(crate) fn occupy(&self, what: &str) -> Vec<OwnedSemaphorePermit> {
+        let semaphore = match what {
+            "trial" => &self.inner.trial.workers,
+            "ingest" => &self.inner.ingest.workers,
+            "seed" => &self.inner.seed.workers,
+            _ => &self.inner.writes,
+        };
+        let mut held = Vec::new();
+        while let Ok(permit) = Arc::clone(semaphore).try_acquire_owned() {
+            held.push(permit);
+        }
+        held
+    }
+
     /// Takes the trial pool's one heavy slot, as a long heavy trial does.
     pub(crate) async fn take_heavy_trial(&self) -> Option<OwnedSemaphorePermit> {
         Arc::clone(&self.inner.trial.heavy).acquire_owned().await.ok()
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    //! Recheck C5: the queues themselves, with work that stays in a
+    //! worker, entrants that wait, a queue that is full, and waits that
+    //! run out.
+    use super::*;
+
+    const SHORT: Duration = Duration::from_millis(300);
+
+    #[tokio::test]
+    async fn a_full_queue_refuses_at_once_and_a_wait_runs_out() {
+        let pool = Arc::new(Pool::new(1, 2));
+        let running = pool.enter(false, SHORT).await.expect("the one worker");
+        // Two entrants wait behind it. That is the whole queue.
+        let waiters: Vec<_> = (0..2)
+            .map(|_| {
+                let pool = Arc::clone(&pool);
+                tokio::spawn(async move {
+                    let started = Instant::now();
+                    (pool.enter(false, SHORT).await.is_some(), started.elapsed())
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        // A third is refused without waiting.
+        let started = Instant::now();
+        assert!(pool.enter(false, SHORT).await.is_none());
+        assert!(started.elapsed() < Duration::from_millis(100), "{:?}", started.elapsed());
+        // The two that waited give up when their wait is over, not before.
+        for waiter in waiters {
+            let (entered, waited) = waiter.await.unwrap();
+            assert!(!entered);
+            assert!(waited >= SHORT - Duration::from_millis(10), "{waited:?}");
+        }
+        // Their places in the queue are free again: the next entrant
+        // waits its own time out and is not refused at once.
+        let started = Instant::now();
+        assert!(pool.enter(false, Duration::from_millis(120)).await.is_none());
+        assert!(started.elapsed() >= Duration::from_millis(110), "{:?}", started.elapsed());
+        // And one that is still waiting when the worker is freed gets it.
+        let next = {
+            let pool = Arc::clone(&pool);
+            tokio::spawn(async move { pool.enter(false, Duration::from_secs(5)).await.is_some() })
+        };
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        drop(running);
+        assert!(next.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn heavy_work_holds_one_worker_and_light_work_passes_it() {
+        let pool = Arc::new(Pool::new(2, 1));
+        let heavy = pool.enter(true, SHORT).await.expect("the heavy slot and a worker");
+        // A second heavy job waits for the heavy slot and holds no worker.
+        let second = {
+            let pool = Arc::clone(&pool);
+            tokio::spawn(async move { pool.enter(true, Duration::from_secs(5)).await.is_some() })
+        };
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        // The heavy queue is full. A third heavy job is refused at once.
+        let started = Instant::now();
+        assert!(pool.enter(true, SHORT).await.is_none());
+        assert!(started.elapsed() < Duration::from_millis(100));
+        // Light work is not behind any of that: the second worker is its.
+        let started = Instant::now();
+        let light = pool.enter(false, SHORT).await.expect("light work beside two heavy jobs");
+        assert!(started.elapsed() < Duration::from_millis(100));
+        // Both workers are taken now. More light work waits and gives up.
+        let started = Instant::now();
+        assert!(pool.enter(false, SHORT).await.is_none());
+        assert!(started.elapsed() >= SHORT - Duration::from_millis(10));
+        // The waiting heavy job runs when the first heavy job ends, even
+        // though the light job still has its worker.
+        drop(heavy);
+        assert!(second.await.unwrap());
+        drop(light);
     }
 }

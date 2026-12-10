@@ -35,8 +35,8 @@ use tower::ServiceExt;
 
 use super::native_approval::NativeApproval;
 use super::native_history::{
-    Bundle, Config, Limits, NativeHistory, ProofRequest, Signed, SyncProof, TicketProof, Value,
-    alone_router, approval_proof, declared_set, declared_uri, flag_from_env, post_body, sync_body,
+    Bundle, Config, LIMIT_RANGES, Limits, MAX_SPACING, NativeHistory, ProofRequest, Signed, SyncProof,
+    TicketProof, Value, alone_router, approval_proof, declared_set, declared_uri, flag_from_env, post_body, sync_body,
     with_native_history,
 };
 
@@ -1251,6 +1251,10 @@ struct Provided {
 }
 
 async fn provider(pool: &PgPool) -> Provided {
+    provider_with(pool, loose()).await
+}
+
+async fn provider_with(pool: &PgPool, limits: Limits) -> Provided {
     let keys = KeysStore::from_pool(pool.clone());
     let salt = PairwiseSalt::from_hex(&"ab".repeat(32)).unwrap();
     let oidc = Arc::new(Provider::generate(ISSUER, salt).unwrap());
@@ -1264,7 +1268,7 @@ async fn provider(pool: &PgPool) -> Provided {
         fail_issue: Arc::new(AtomicBool::new(false)),
     };
     // The provider has no base: issuer-sync is its only way in.
-    let host = host_with(pool, None, loose(), Some(approval_proof(pool.clone(), ISSUER.to_string()))).await;
+    let host = host_with(pool, None, limits, Some(approval_proof(pool.clone(), ISSUER.to_string()))).await;
     // The whole OP router, as `main` mounts it, so `/account` here is the
     // real route with its session cookie and its policy header.
     let webauthn = crate::parse_webauthn_config(Some("localhost"), Some(ISSUER)).unwrap();
@@ -1672,11 +1676,18 @@ async fn issuer_sync_load_refusals_and_a_fake_proof(pool: PgPool) {
     let rated = host_with(&pool, None, Limits { seeds: (6.0, 0.0, hour), ..loose() }, Some(proof.clone())).await;
     let over = go(rated.app.clone(), 1, id.chain.clone()).await;
     assert_eq!((over.status, over.outcome()), (StatusCode::TOO_MANY_REQUESTS, "refused:rate".into()));
+    assert!(over.headers.contains_key("retry-after"));
+    // After the proof there is one answer. No worker, and a chain over
+    // the record cap, are `not-synced` like every other failure, with no
+    // `Retry-After` (recheck C3).
     let queue = host_with(&pool, None, Limits { seed_queue: 0, ..loose() }, Some(proof.clone())).await;
     let over = go(queue.app.clone(), 1, id.chain.clone()).await;
-    assert_eq!((over.status, over.outcome()), (StatusCode::SERVICE_UNAVAILABLE, "refused:busy".into()));
+    assert_eq!((over.status, over.outcome()), (StatusCode::CONFLICT, "not-synced".into()));
+    assert!(!over.headers.contains_key("retry-after"));
     let small = host_with(&pool, None, Limits { seed_records: 0, ..loose() }, Some(proof.clone())).await;
-    assert_eq!(go(small.app.clone(), 1, id.chain.clone()).await.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let over = go(small.app.clone(), 1, id.chain.clone()).await;
+    assert_eq!((over.status, over.outcome()), (StatusCode::CONFLICT, "not-synced".into()));
+    assert!(!over.headers.contains_key("retry-after"));
     // The new-XID allowance is not a load refusal here: it would say the
     // provider held nothing. It is not-synced.
     let full = host_with(&pool, None, Limits { native_xids: 0, ..loose() }, Some(proof.clone())).await;
@@ -1802,10 +1813,11 @@ fn settings_are_taken_as_written() {
     // Limits: the defaults unless set, and then by name.
     let defaults = Limits::from_spec(None).unwrap();
     assert_eq!((defaults.evidence_held, defaults.post_body), (64, 94_208));
-    let set = Limits::from_spec(Some("evidence_held=8,writes_per_minute=5,queue_wait_ms=1500,cache_mib=16")).unwrap();
+    let set = Limits::from_spec(Some("evidence_held=8,writes_per_minute=5,writes_burst=5,queue_wait_ms=1500,cache_mib=16")).unwrap();
     assert_eq!(set.evidence_held, 8);
     assert_eq!(set.writes.0, 5.0);
-    assert_eq!(set.writes.1, defaults.writes.1);
+    assert_eq!(set.writes.1, 5.0);
+    assert_eq!(set.seeds, defaults.seeds);
     assert_eq!(set.queue_wait, Duration::from_millis(1_500));
     assert_eq!(set.cache_bytes, 16 * 1024 * 1024);
     for wrong in ["", "evidence_held", "evidence_held=", "evidence_held=x", "nope=1", "trial_workers=0", "evidence_held=8,", " evidence_held=8", "evidence_held=-1"] {
@@ -2732,4 +2744,586 @@ async fn answers_match_bytes_written_by_hand(pool: PgPool) {
     let s = attached(&world, who.xid, who.head(), &who.device).await;
     let done = sync(&world, &s, &who.chain).await;
     assert_eq!((done.status, done.body), (StatusCode::OK, outcome("synced")));
+}
+
+// ---------------------------------------------------------------------
+// Recheck 2026-12-10, C1 to C6
+// ---------------------------------------------------------------------
+
+fn not_synced_bytes() -> Vec<u8> {
+    Value::Map(vec![("outcome".into(), Value::Text("not-synced".into()))]).to_bytes()
+}
+
+async fn sync_from(world: &Provided, peer: u8, s: &Session, secret: &str, sig: &[u8], chain: &[Signed]) -> Answer {
+    let tkt: [u8; 16] = URL_SAFE_NO_PAD.decode(&s.tkt).unwrap().try_into().unwrap();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/native-history/v1/issuer-sync")
+        .header("authorization", format!("Bearer {secret}"))
+        .body(Body::from(sync_body(&tkt, &s.transcript.to_bytes(), sig, chain)))
+        .unwrap();
+    send(&world.app, req, [10, 0, 1, peer]).await
+}
+
+/// C2. Every limit has a finite range. A value outside it, a number no
+/// machine word holds, and a combination that would empty a bound each
+/// stop the boot. The settings stay the operator's.
+#[test]
+fn limits_have_finite_ranges_and_safe_combinations() {
+    let spec = |pairs: &[(&str, u64)]| pairs.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(",");
+    // Every lowest value together, and every highest value together
+    // (with the seed body left at its default: the highest seed body
+    // times the highest writes in flight is over the memory bound, which
+    // is checked below).
+    let lows: Vec<(&str, u64)> = LIMIT_RANGES.iter().map(|(n, low, _)| (*n, *low)).collect();
+    let low = Limits::from_spec(Some(&spec(&lows))).expect("all lowest values");
+    assert_eq!((low.post_body, low.seed_records, low.evidence_held, low.native_xids), (1_024, 1, 0, 0));
+    let highs: Vec<(&str, u64)> = LIMIT_RANGES
+        .iter()
+        .filter(|(n, _, _)| *n != "seed_body")
+        .map(|(n, _, high)| (*n, *high))
+        .collect();
+    let high = Limits::from_spec(Some(&spec(&highs))).expect("all highest values");
+    assert_eq!(high.cache_bytes, 16_384 * 1024 * 1024, "no saturation");
+    assert_eq!((high.writes_in_flight, high.trial_workers, high.seed_records), (256, 64, 16_384));
+    Limits::from_spec(Some("seed_body=268435456")).expect("the highest seed body with the default in flight");
+
+    for (name, low, high) in LIMIT_RANGES {
+        // Past either end, whatever else is set.
+        if *low > 0 {
+            assert!(Limits::from_spec(Some(&format!("{name}={}", low - 1))).is_err(), "{name} under");
+            assert!(Limits::from_spec(Some(&format!("{name}=0"))).is_err(), "{name} zero");
+        }
+        assert!(Limits::from_spec(Some(&format!("{name}={}", high + 1))).is_err(), "{name} over");
+        // Numbers at and past what a machine word holds, and forms a
+        // lenient parser would repair.
+        for wrong in [
+            "18446744073709551615",
+            "18446744073709551616",
+            "99999999999999999999999999999999999999",
+            "4294967296",
+            "-1",
+            "+1",
+            "1.0",
+            " 1",
+            "1 ",
+            "0x10",
+            "1e3",
+            "",
+        ] {
+            assert!(Limits::from_spec(Some(&format!("{name}={wrong}"))).is_err(), "{name}={wrong:?}");
+        }
+        assert!(Limits::from_spec(Some(&format!("{name}={high},{name}={high}"))).is_err(), "{name} twice");
+    }
+
+    // Zero is taken only where it closes the host to that work.
+    let closed = Limits::from_spec(Some("evidence_held=0,native_xids=0,cache_states=0,cache_mib=0,spacing_factor=0")).unwrap();
+    assert_eq!((closed.evidence_held, closed.native_xids, closed.cache_states, closed.cache_bytes), (0, 0, 0, 0));
+
+    // Pacing cannot be set to nothing, alone or together.
+    for wrong in [
+        "spacing_min_ms=0",
+        "spacing_min_ms=0,spacing_factor=0",
+        "spacing_factor=0,spacing_min_ms=0",
+        "spacing_min_ms=9",
+        "spacing_min_ms=0,spacing_factor=1000",
+    ] {
+        assert!(Limits::from_spec(Some(wrong)).is_err(), "{wrong}");
+    }
+    // With the factor at 0 the minimum still spaces every write, and with
+    // both at their highest nothing overflows: the wait stops at an hour.
+    assert_eq!(closed.spacing_after(Duration::from_secs(5)), closed.spacing_min);
+    assert!(closed.spacing_min >= Duration::from_millis(10));
+    assert_eq!(high.spacing_after(Duration::MAX), MAX_SPACING);
+    assert_eq!(high.spacing_after(Duration::from_secs(u64::MAX / 2)), MAX_SPACING);
+    assert_eq!(high.spacing_after(Duration::ZERO), MAX_SPACING, "the highest minimum is the hour");
+    let usual = Limits::default();
+    assert_eq!(usual.spacing_after(Duration::from_millis(100)), Duration::from_secs(2));
+    assert_eq!(usual.spacing_after(Duration::from_millis(1)), Duration::from_millis(250));
+    assert_eq!(usual.spacing_after(Duration::from_secs(600)), MAX_SPACING);
+
+    // Combinations, each of values that are in range one at a time.
+    for wrong in [
+        // More request bytes in memory than the bound.
+        "writes_in_flight=256,seed_body=268435456",
+        "writes_in_flight=33,seed_body=268435456",
+        // A seed body under the POST body.
+        "seed_body=1024",
+        "post_body=1048576,seed_body=1048575",
+        // A burst over its rate.
+        "writes_per_minute=5",
+        "writes_burst=31",
+        "seeds_per_hour=1",
+        "seeds_burst=7",
+        "evidence_per_hour=3",
+        "evidence_burst=13",
+        "new_xids_per_hour=19",
+        "new_xids_burst=121",
+        // One identity's evidence rate over the whole host's.
+        "evidence_per_hour=601",
+        "evidence_host_per_hour=11",
+    ] {
+        assert!(Limits::from_spec(Some(wrong)).is_err(), "{wrong}");
+    }
+    assert!(Limits::from_spec(Some("writes_in_flight=32,seed_body=268435456")).is_ok());
+    assert!(Limits::from_spec(Some("writes_per_minute=5,writes_burst=5")).is_ok());
+    // The same rules on a value built in code.
+    assert!(Limits::default().check().is_ok());
+    assert!(Limits { spacing_min: Duration::ZERO, spacing_factor: 0, ..Limits::default() }.check().is_err());
+    assert!(Limits { writes_in_flight: usize::MAX, ..Limits::default() }.check().is_err(), "the product overflows");
+}
+
+/// C2. The highest worker counts start a host; a count no semaphore can
+/// hold is an error at boot and not a panic.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn the_highest_limits_boot_and_an_impossible_count_is_an_error(pool: PgPool) {
+    let highs = LIMIT_RANGES
+        .iter()
+        .filter(|(n, _, _)| *n != "seed_body")
+        .map(|(n, _, high)| format!("{n}={high}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let limits = Limits::from_spec(Some(&highs)).unwrap();
+    let config = Config::from_values(Some(BASE_A), None).unwrap();
+    assert!(NativeHistory::boot(pool.clone(), config.clone(), limits, None).await.is_ok());
+    for limits in [
+        Limits { trial_workers: usize::MAX, ..Limits::default() },
+        Limits { writes_in_flight: usize::MAX, ..Limits::default() },
+    ] {
+        assert!(NativeHistory::boot(pool.clone(), config.clone(), limits, None).await.is_err());
+    }
+}
+
+/// C3. What is decided from the request alone has a transport answer and
+/// spends nothing. From the ticket proof on there is one failure answer,
+/// with one status, one body and the same headers: also when no worker is
+/// free and when the chain is over the record cap, both after the ticket's
+/// one sync is spent.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn sync_has_transport_answers_before_the_ticket_and_one_answer_after(pool: PgPool) {
+    let hour = Duration::from_secs(3_600);
+    let limits = Limits {
+        seed_body: 8_192,
+        seeds: (1.0, 1.0, hour),
+        queue_wait: Duration::from_millis(300),
+        ..loose()
+    };
+    let world = provider_with(&pool, limits).await;
+    let mut id = Ident::new(1, &[BASE_A, BASE_B]);
+    id.extend(1);
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+
+    // The reference: a failure every caller can produce (a wrong secret).
+    let reference = sync_from(&world, 1, &s, "AAAA", &s.sig, &id.chain).await;
+    assert_eq!((reference.status, &reference.body), (StatusCode::CONFLICT, &not_synced_bytes()));
+    assert!(!reference.headers.contains_key("retry-after"));
+
+    // Step 1, the source's rate: 429 with the wait. Source 1 used its one.
+    let rated = sync_from(&world, 1, &s, &s.secret, &s.sig, &id.chain).await;
+    assert_eq!((rated.status, rated.outcome()), (StatusCode::TOO_MANY_REQUESTS, "refused:rate".into()));
+    assert!(rated.headers["retry-after"].to_str().unwrap().parse::<u64>().unwrap() >= 1);
+    // Step 1, the body cap: 413 with an empty body, from the length alone.
+    let big = Request::builder()
+        .method("POST")
+        .uri("/native-history/v1/issuer-sync")
+        .header("authorization", format!("Bearer {}", s.secret))
+        .body(Body::from(vec![0u8; 8_193]))
+        .unwrap();
+    let big = send(&world.app, big, [10, 0, 1, 2]).await;
+    assert_eq!(big.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(big.body.is_empty() && !big.headers.contains_key("retry-after"));
+    // Step 1, the host's requests in flight: 503 with the wait.
+    let in_flight = world.svc.occupy("writes");
+    let busy = sync_from(&world, 3, &s, &s.secret, &s.sig, &id.chain).await;
+    assert_eq!((busy.status, busy.outcome()), (StatusCode::SERVICE_UNAVAILABLE, "refused:busy".into()));
+    assert!(busy.headers.contains_key("retry-after"));
+    drop(in_flight);
+    // None of the three looked at the ticket: its one sync is still there.
+    let (proofs, verified) = world.svc.work();
+    assert_eq!((proofs, verified), (1, 0), "only the reference request reached the proof");
+    assert_eq!(record_rows(&pool, &id.xid).await, 0);
+    let done = sync_from(&world, 4, &s, &s.secret, &s.sig, &id.chain).await;
+    assert_eq!((done.status, done.outcome()), (StatusCode::OK, "synced".into()));
+
+    // After the proof: no worker in time. The one answer, and the ticket
+    // is spent.
+    id.extend(1);
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+    let worker = world.svc.occupy("seed");
+    assert_eq!(worker.len(), 1);
+    let started = std::time::Instant::now();
+    let starved = sync_from(&world, 5, &s, &s.secret, &s.sig, &id.chain).await;
+    assert!(started.elapsed() >= Duration::from_millis(280), "it waited for a worker");
+    assert_eq!(starved.shape(), reference.shape());
+    drop(worker);
+    let again = sync_from(&world, 6, &s, &s.secret, &s.sig, &id.chain).await;
+    assert_eq!(again.shape(), reference.shape(), "the ticket's one sync was spent");
+    assert_eq!(record_rows(&pool, &id.xid).await, 2);
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+    assert_eq!(sync_from(&world, 7, &s, &s.secret, &s.sig, &id.chain).await.outcome(), "synced");
+
+    // After the proof: a chain over the record cap. An unproved request
+    // with the same chain spends nothing.
+    id.extend(1);
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+    world.svc.cap_sync_records(3);
+    let unproved = sync_from(&world, 8, &s, "AAAA", &s.sig, &id.chain).await;
+    assert_eq!(unproved.shape(), reference.shape());
+    let (_, before) = world.svc.work();
+    let over = sync_from(&world, 9, &s, &s.secret, &s.sig, &id.chain).await;
+    assert_eq!(over.shape(), reference.shape(), "over the cap is the one answer, not 413");
+    assert_eq!(world.svc.work().1, before, "refused at step 5, before any signature of the chain");
+    // The cap is lifted and the same request sent again: the ticket was
+    // spent by the proved over-count request.
+    world.svc.cap_sync_records(0);
+    let reused = sync_from(&world, 10, &s, &s.secret, &s.sig, &id.chain).await;
+    assert_eq!(reused.shape(), reference.shape());
+    assert_eq!(record_rows(&pool, &id.xid).await, 3);
+    // A new ticket for the same chain is taken.
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+    assert_eq!(sync_from(&world, 11, &s, &s.secret, &s.sig, &id.chain).await.outcome(), "synced");
+    assert_eq!(record_rows(&pool, &id.xid).await, 4);
+
+    // The other way round: an unproved over-count request leaves the
+    // ticket usable.
+    id.extend(1);
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+    world.svc.cap_sync_records(3);
+    assert_eq!(sync_from(&world, 12, &s, "AAAA", &s.sig, &id.chain).await.shape(), reference.shape());
+    world.svc.cap_sync_records(0);
+    assert_eq!(sync_from(&world, 13, &s, &s.secret, &s.sig, &id.chain).await.outcome(), "synced");
+}
+
+/// The pin rule of design 4.6 step 7. An identity whose stored prefix is
+/// active under a pin that the sent chain satisfies is extended like any
+/// other. Only a pin the chain does not satisfy refuses.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn a_compatible_pin_on_an_active_prefix_is_synced(pool: PgPool) {
+    let world = provider(&pool).await;
+    let store = NativeAuthority::new(pool.clone());
+    let mut id = Ident::new(60, &[BASE_A, BASE_B]);
+    id.extend(1);
+    // An operator pins record 2 and brings the pinned run in.
+    let pin = store.install_pin(&id.xid, 2, &id.chain[1].digest()).await.unwrap();
+    assert!(matches!(pin.outcome, identikey_keys::native_authority::Outcome::Accepted));
+    let run: Vec<(&[u8], &[RawSig])> = id.chain.iter().map(|r| (r.record.as_slice(), r.sigs.as_slice())).collect();
+    let brought = store
+        .ingest_pinned_run(&id.xid, &run, true, None, &identikey_keys::native_authority::RunLimits::default())
+        .await
+        .unwrap();
+    assert!(matches!(brought.outcome, identikey_keys::native_authority::Outcome::Accepted), "{:?}", brought.outcome);
+    let head = store.status(&id.xid).await.unwrap().unwrap();
+    assert_eq!((head.status.as_str(), head.head_seq, head.pin.map(|p| p.0)), ("active", 2, Some(2)));
+
+    // The wallet is two records ahead. Its chain holds the pinned record.
+    id.extend(2);
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+    let done = sync(&world, &s, &id.chain).await;
+    assert_eq!((done.status, done.outcome()), (StatusCode::OK, "synced".into()));
+    let head = store.status(&id.xid).await.unwrap().unwrap();
+    assert_eq!((head.status.as_str(), head.head_seq, head.head_digest), ("active", 4, Some(id.head())));
+    assert_eq!(head.pin.map(|p| p.0), Some(2), "the pin stays");
+    let (status, answer) = approve(&world, &s).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+/// C5. Nothing before step 7 reads the authority store. Every table the
+/// store and this service own is locked against reading by another
+/// connection. Requests that fail at steps 2 to 6 are answered all the
+/// same; a request that reaches step 7 is not answered until the lock is
+/// gone.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn nothing_before_step_seven_reads_the_authority_store(pool: PgPool) {
+    let world = provider(&pool).await;
+    let mut id = Ident::new(1, &[BASE_A, BASE_B]);
+    id.extend(3);
+    // The provider holds a prefix, so there is something a read would find.
+    for rec in &id.chain[..2] {
+        ingest(&pool, rec).await;
+    }
+    let other = Ident::new(2, &[BASE_A, BASE_B]);
+    let mut sessions = Vec::new();
+    for _ in 0..7 {
+        sessions.push(attached(&world, id.xid, id.head(), &id.device).await);
+    }
+    let reference = not_synced_bytes();
+
+    let mut reader_lock = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "LOCK TABLE authority_enrollments, native_authority_heads, native_authority_records,
+                    native_authority_attempts, native_history_documents, native_history_served
+         IN ACCESS EXCLUSIVE MODE",
+    )
+    .execute(&mut *reader_lock)
+    .await
+    .unwrap();
+
+    let mut gap = id.chain.clone();
+    gap.remove(1);
+    let mut bad_sig_inside = id.chain.clone();
+    bad_sig_inside[1].sigs[0].sig[0] ^= 1;
+    let mut forged_proof = sessions[1].sig.clone();
+    forged_proof[0] ^= 1;
+    let cases: Vec<(&str, usize, String, Vec<u8>, Vec<Signed>)> = vec![
+        ("step 2: a wrong secret", 0, "AAAA".into(), sessions[0].sig.clone(), id.chain.clone()),
+        ("step 4: a signature that does not verify", 1, sessions[1].secret.clone(), forged_proof, id.chain.clone()),
+        ("step 5: another identity's chain", 2, sessions[2].secret.clone(), sessions[2].sig.clone(), other.chain.clone()),
+        ("step 4: the ticket used again", 2, sessions[2].secret.clone(), sessions[2].sig.clone(), id.chain.clone()),
+        ("step 5: a gap", 3, sessions[3].secret.clone(), sessions[3].sig.clone(), gap),
+        ("step 5: a head that is not the approved one", 4, sessions[4].secret.clone(), sessions[4].sig.clone(), id.chain[..3].to_vec()),
+        ("step 6: a record whose signature fails", 5, sessions[5].secret.clone(), sessions[5].sig.clone(), bad_sig_inside),
+    ];
+    for (n, (name, session, secret, sig, chain)) in cases.iter().enumerate() {
+        let answer = tokio::time::timeout(
+            Duration::from_secs(20),
+            sync_from(&world, n as u8, &sessions[*session], secret, sig, chain),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{name}: the request waited on a locked authority table"));
+        assert_eq!((answer.status, &answer.body), (StatusCode::CONFLICT, &reference), "{name}");
+    }
+    // The instrument works: a request that passes step 6 stops at the
+    // first read of step 7.
+    let reached = tokio::time::timeout(
+        Duration::from_millis(1_500),
+        sync_from(&world, 50, &sessions[6], &sessions[6].secret, &sessions[6].sig, &id.chain),
+    )
+    .await;
+    assert!(reached.is_err(), "step 7 reads the store, so it waits for the lock");
+    reader_lock.rollback().await.unwrap();
+    // The handler runs to its end without the client. The chain arrives.
+    let mut rows = 0;
+    for _ in 0..100 {
+        rows = record_rows(&pool, &id.xid).await;
+        if rows == 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(rows, 4);
+}
+
+/// C5. Signature work, counted where the host does it. A request that is
+/// refused before a signature is checked adds nothing. A lone genesis on
+/// POST is checked before the trial workers are reached. A ticket used a
+/// second time still costs its proof.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn signature_work_is_counted_where_it_happens(pool: PgPool) {
+    let a = host_with(
+        &pool,
+        Some(BASE_A),
+        Limits { trial_workers: 1, queue_wait: Duration::from_millis(200), ..loose() },
+        None,
+    )
+    .await;
+    let records = |h: &Host| h.svc.work().1;
+    let mut id = Ident::new(1, &[BASE_A, BASE_B]);
+    id.extend(2);
+    // A seed: every record of its chain, once.
+    assert_eq!(put(&a.app, &id).await.outcome(), "seeded");
+    assert_eq!(a.svc.work(), (0, 3));
+
+    // Nothing for a XID that is not served, for bytes that do not parse,
+    // for a record the host already holds, for a seed that does not name
+    // the host.
+    let stranger = Ident::new(9, &[BASE_A, BASE_B]);
+    assert_eq!(post(&a.app, &stranger, &stranger.chain[0], None).await.outcome(), "refused:not-linked");
+    assert_eq!(call(&a.app, "POST", &format!("{}/records", id.path()), vec![0xff; 64]).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(post(&a.app, &id, &id.chain[0], None).await.outcome(), "duplicate");
+    let elsewhere = Ident::new(8, &["https://x.example", "https://y.example"]);
+    assert_eq!(put(&a.app, &elsewhere).await.outcome(), "refused:not-declared");
+    assert_eq!(records(&a), 3);
+
+    // A second genesis for a served identity. With no trial worker free it
+    // is still verified once, alone, before the trial queue refuses it:
+    // that work is bounded by the writes in flight, not by the workers.
+    let rival = id.rival(1, 9);
+    let workers = a.svc.occupy("trial");
+    let waiting = post(&a.app, &id, &rival, None).await;
+    assert_eq!((waiting.status, waiting.outcome()), (StatusCode::SERVICE_UNAVAILABLE, "refused:busy".into()));
+    assert_eq!(records(&a), 4, "one genesis verification outside the trial pool");
+    drop(workers);
+    // With a worker: the lone verification, the replay of the three held
+    // records, and the candidate.
+    assert_eq!(post(&a.app, &id, &rival, None).await.outcome(), "conflict");
+    assert_eq!(records(&a), 4 + 1 + 3 + 1);
+    // A malformed signature list costs nothing.
+    let mut broken = id.next(&id.doc);
+    broken.sigs[0].sig.truncate(10);
+    assert_eq!(post(&a.app, &id, &broken, None).await.outcome(), "rejected:malformed");
+    assert_eq!(records(&a), 9);
+
+    // Issuer-sync.
+    let world = provider(&pool).await;
+    let work = |w: &Provided| w.svc.work();
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+    assert_eq!(sync_with(&world, &s, "AAAA", &s.transcript.to_bytes(), &s.sig, &id.chain).await.outcome(), "not-synced");
+    assert_eq!(work(&world), (1, 0), "step 2: the proof was asked, no record was checked");
+    assert_eq!(sync(&world, &s, &id.chain[..2]).await.outcome(), "not-synced");
+    assert_eq!(work(&world), (2, 0), "step 5: one proof, no record");
+    assert_eq!(sync(&world, &s, &id.chain).await.outcome(), "not-synced");
+    assert_eq!(work(&world), (3, 0), "a ticket used again costs its proof and nothing more");
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+    assert_eq!(sync(&world, &s, &id.chain).await.outcome(), "not-synced", "the provider holds a conflict for it");
+    assert_eq!(work(&world), (4, 3), "step 6: the chain, once");
+}
+
+/// C5. Work that stays in a worker, a queue that fills, a wait that runs
+/// out, and light work that is not held behind heavy work: on the routes.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn queues_fill_wait_and_run_out_on_the_routes(pool: PgPool) {
+    let wait = Duration::from_millis(400);
+    let h = host_with(
+        &pool,
+        Some(BASE_A),
+        // Heavy: any identity whose replay has been timed here at all, or
+        // one with more than three records before that.
+        Limits {
+            trial_workers: 1,
+            trial_queue: 1,
+            queue_wait: wait,
+            heavy_records: 3,
+            heavy_replay: Duration::ZERO,
+            ..loose()
+        },
+        None,
+    )
+    .await;
+    let mut one = Ident::new(1, &[BASE_A, BASE_B]);
+    let mut two = Ident::new(2, &[BASE_A, BASE_B]);
+    assert_eq!(put(&h.app, &one).await.outcome(), "seeded");
+    assert_eq!(put(&h.app, &two).await.outcome(), "seeded");
+    let stored = h.svc.ingest_calls();
+
+    // The one trial worker is busy.
+    let worker = h.svc.occupy("trial");
+    let first = {
+        let (app, path, body) = (h.app.clone(), format!("{}/records", one.path()), post_body(&one.next(&one.doc), None));
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            (call(&app, "POST", &path, body).await, started.elapsed())
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The queue holds one. A second request is refused at once.
+    let started = std::time::Instant::now();
+    let second = post(&h.app, &two, &two.next(&two.doc), None).await;
+    assert!(started.elapsed() < Duration::from_millis(250), "{:?}", started.elapsed());
+    assert_eq!((second.status, second.outcome()), (StatusCode::SERVICE_UNAVAILABLE, "refused:busy".into()));
+    assert!(second.headers.contains_key("retry-after"));
+    // The one that waited gives up when its wait is over.
+    let (first, waited) = first.await.unwrap();
+    assert!(waited >= wait - Duration::from_millis(20), "{waited:?}");
+    assert_eq!((first.status, first.outcome()), (StatusCode::SERVICE_UNAVAILABLE, "refused:busy".into()));
+    assert!(first.headers.contains_key("retry-after"));
+    assert_eq!(h.svc.ingest_calls(), stored, "neither reached the store");
+    // A request still waiting when the worker is freed is served.
+    let third = {
+        let (app, path, body) = (h.app.clone(), format!("{}/records", one.path()), post_body(&one.next(&one.doc), None));
+        tokio::spawn(async move { call(&app, "POST", &path, body).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(worker);
+    assert_eq!(third.await.unwrap().outcome(), "accepted");
+    let next = one.next(&one.doc);
+    one.chain.push(next);
+
+    // Heavy and light. `one` grows past the heavy line; `two` stays light.
+    for _ in 0..3 {
+        let next = one.next(&one.doc);
+        assert_eq!(post(&h.app, &one, &next, None).await.outcome(), "accepted");
+        one.chain.push(next);
+    }
+    let heavy_slot = h.svc.take_heavy_trial().await.unwrap();
+    let heavy = {
+        let (app, path, body) = (h.app.clone(), format!("{}/records", one.path()), post_body(&one.next(&one.doc), None));
+        tokio::spawn(async move { call(&app, "POST", &path, body).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // While the heavy request waits for the heavy slot, light work runs.
+    let next = two.next(&two.doc);
+    assert_eq!(post(&h.app, &two, &next, None).await.outcome(), "accepted");
+    two.chain.push(next);
+    let heavy = heavy.await.unwrap();
+    assert_eq!((heavy.status, heavy.outcome()), (StatusCode::SERVICE_UNAVAILABLE, "refused:busy".into()));
+    drop(heavy_slot);
+    assert_eq!(post(&h.app, &one, &one.next(&one.doc), None).await.outcome(), "accepted");
+}
+
+/// C5. The wait between two writes to one identity follows the time the
+/// store call was seen to take. The store is made slow by a known amount
+/// and the wait that was set, and the `Retry-After` given, are compared
+/// with it.
+#[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
+async fn pacing_follows_the_observed_store_duration(pool: PgPool) {
+    let floor = Duration::from_millis(200);
+    let factor = 20u32;
+    let limits = || Limits { spacing_min: floor, spacing_factor: factor, ..loose() };
+    let h = host_with(&pool, Some(BASE_A), limits(), None).await;
+    let mut id = Ident::new(1, &[BASE_A, BASE_B]);
+    assert_eq!(put(&h.app, &id).await.outcome(), "seeded");
+    let (took, spacing, left) = h.svc.pace_of(&id.xid).expect("a seed that stored something sets the pace");
+    assert_eq!(spacing, (took * factor).max(floor));
+    assert!(left <= spacing);
+    tokio::time::sleep(left + Duration::from_millis(50)).await;
+
+    // A slow store call: the wait is the factor times what was observed.
+    let delay = Duration::from_millis(60);
+    h.svc.slow_store_by(delay);
+    let next = id.next(&id.doc);
+    assert_eq!(post(&h.app, &id, &next, None).await.outcome(), "accepted");
+    id.chain.push(next);
+    h.svc.slow_store_by(Duration::ZERO);
+    let (took, spacing, left) = h.svc.pace_of(&id.xid).unwrap();
+    assert!(took >= delay, "the observed call includes the delay: {took:?}");
+    assert_eq!(spacing, took * factor, "the wait is the factor times the observed call");
+    assert!(spacing >= delay * factor && spacing > floor);
+    assert!(left <= spacing && left + Duration::from_secs(1) > spacing, "{left:?} of {spacing:?}");
+    // The next write is told to wait that long, and stores nothing.
+    let stored = h.svc.ingest_calls();
+    let soon = post(&h.app, &id, &id.next(&id.doc), None).await;
+    assert_eq!((soon.status, soon.outcome()), (StatusCode::TOO_MANY_REQUESTS, "refused:xid-busy".into()));
+    let told: u64 = soon.headers["retry-after"].to_str().unwrap().parse().unwrap();
+    let whole = spacing.as_secs_f64().ceil() as u64;
+    assert!(told <= whole && told + 1 >= whole, "told {told}s of {spacing:?}");
+    // A seed that would store something is held by the same clock.
+    let mut longer = Ident { chain: id.chain.clone(), doc: id.doc.clone(), ..Ident::new(1, &[BASE_A, BASE_B]) };
+    longer.extend(1);
+    let seed = put(&h.app, &longer).await;
+    assert_eq!((seed.status, seed.outcome()), (StatusCode::TOO_MANY_REQUESTS, "refused:xid-busy".into()));
+    assert_eq!(h.svc.ingest_calls(), stored);
+    // When the wait is over the write goes through, and a fast call sets
+    // the wait back to the floor or the factor times its own time.
+    let (_, _, left) = h.svc.pace_of(&id.xid).unwrap();
+    tokio::time::sleep(left + Duration::from_millis(50)).await;
+    let next = id.next(&id.doc);
+    assert_eq!(post(&h.app, &id, &next, None).await.outcome(), "accepted");
+    id.chain.push(next);
+    let (took, spacing, _) = h.svc.pace_of(&id.xid).unwrap();
+    assert_eq!(spacing, (took * factor).max(floor));
+
+    // Issuer-sync sets the same clock, and its refusal is the one answer.
+    let world = provider_with(&pool, limits()).await;
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+    world.svc.slow_store_by(delay);
+    // (The provider held this chain already, so the sync stores nothing
+    // and sets no pace.)
+    assert_eq!(sync(&world, &s, &id.chain).await.outcome(), "synced");
+    assert!(world.svc.pace_of(&id.xid).is_none(), "nothing stored, nothing paced");
+    id.extend(1);
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+    assert_eq!(sync(&world, &s, &id.chain).await.outcome(), "synced");
+    world.svc.slow_store_by(Duration::ZERO);
+    let (took, spacing, _) = world.svc.pace_of(&id.xid).unwrap();
+    assert!(took >= delay);
+    assert_eq!(spacing, took * factor);
+    id.extend(1);
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+    let soon = sync(&world, &s, &id.chain).await;
+    assert_eq!((soon.status, &soon.body), (StatusCode::CONFLICT, &not_synced_bytes()));
+    assert!(!soon.headers.contains_key("retry-after"));
+    let (_, _, left) = world.svc.pace_of(&id.xid).unwrap();
+    tokio::time::sleep(left + Duration::from_millis(50)).await;
+    let s = attached(&world, id.xid, id.head(), &id.device).await;
+    assert_eq!(sync(&world, &s, &id.chain).await.outcome(), "synced");
 }
