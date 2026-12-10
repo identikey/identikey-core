@@ -26,12 +26,13 @@ settled by this file. The owner or the designer decides.
    `69e57eb`).** Rows, not files. The design's 4.1 and 4.3 are read with
    "row in the one database" for "file under the data directory". The
    host document's backup and restore section says so. After review
-   item B1 the marker is `native_history_served (xid, base)` from
-   migration `0020_native_history_served.sql`: one row for each base an
-   identity's document was proved to name. `native_history_declared`
-   from 0019 stays in the schema, is no longer read or written, and its
-   rows (made before B1, with no base) serve nothing. No deployment
-   held such rows.
+   item B1 the marker is `native_history_served (xid, base)`: one row
+   for each base an identity's document was proved to name. After the
+   recheck it is made by `0019_native_history_documents.sql` itself:
+   the unreleased `0020` and the dead `native_history_declared` table
+   and trigger were folded away. Nothing was deployed, and the
+   installed local OP's database stops at migration 18 (read from its
+   migration table, nothing written).
 
 3. **The served check is a set in memory, loaded at boot.** Design 3.2
    allows GET and POST "no directory read beyond the marker" for a XID
@@ -71,18 +72,26 @@ settled by this file. The owner or the designer decides.
    start to serve. The standard states this in 4.5. Is `duplicate` the
    wanted word, or should it be `conflict`?
 
-   **For the owner (2026-12-10).** The conductor asked for `conflict`
-   or `retained` if either states the truth. Neither does. `conflict`
-   says the host stored the record as evidence of a rival; `retained`
-   says it stored the record as evidence beside its chain. Here the
-   seed stores nothing: the host already has these exact bytes. A
-   wallet that read `conflict` or `retained` would add a rival to its
-   evidence that does not exist. So `duplicate` is kept, the host does
-   not start serving, and no outcome was added to the table
-   (`duplicate` is already in it for POST). What the wallet should do
-   next is the open part: its own chain is evidence on this host, so
-   the host's chain, if it has one, is a rival the wallet learns of
-   only by reading. Does the owner want this case to stay `duplicate`?
+   **Amendment to the contract, accepted by the conductor on
+   2026-12-10.** PUT's set of 200 outcomes grew by one: the design
+   gave `seeded`, `conflict` and `retained`; `duplicate` is added for
+   this case. (An earlier note here said "no outcome was added". That
+   was wrong: the word existed for POST, and PUT did not have it.)
+   Neither `conflict` nor `retained` is true here, because the seed
+   stores nothing: the host already has these exact bytes, and a
+   wallet told otherwise would record a write that did not happen. The
+   host does not start serving. The answer is given only after the
+   caller proved a signed chain that names this host, so it is no
+   membership answer for a stranger.
+
+   What the publisher does (standard 4.5 and 8.1): `duplicate` to a
+   seed is like every answer other than `seeded`. The host is
+   `failed:duplicate` in this run, nothing more is sent to it, and the
+   seed is not sent again in this run. It means the host holds another
+   chain for the XID with the publisher's record beside it as evidence,
+   and does not serve the XID. The identity is not published while a
+   declared host is in that state. The desktop lane owes a test of that
+   handling; this lane cannot add it there.
 
 8. **400 or 422 at the parse stage.** The design says a body that is
    not canonical CBOR is 400, and `rejected:malformed` from the parse
@@ -186,18 +195,30 @@ settled by this file. The owner or the designer decides.
     or none. A record whose result is not `accepted`, and any database
     error, rolls the run back. No fallback was needed.
 
-18. **A pinned identity is never synced.** With a pin installed the
-    host's view of the identity is not the plain chain, so step 6
-    answers `not-synced` whatever the body holds. The design does not
-    name the case. This is the reading that changes nothing in the
-    store.
+18. **Pins and issuer-sync (corrected after the recheck).** The
+    earlier text here said a pinned identity is never synced. That was
+    wrong as a rule. Design 4.6 step 7 refuses only "a pin that the
+    sent chain does not satisfy", and the host does the same:
+    - an identity whose stored prefix is `active` under a pin, sent a
+      chain that holds the pinned record at the pinned sequence, is
+      extended and answers `synced`
+      (`a_compatible_pin_on_an_active_prefix_is_synced`);
+    - a chain that does not hold the pinned record is `not-synced`
+      before the store is written;
+    - a pin installed on an identity with no record yet is
+      `not-synced` for a different reason: the store takes the records
+      up to a pin only as one pinned run, which is the operator's
+      command and not this route. That is the store's rule, not a
+      prohibition of this service, and the route installs no pin.
 
 19. **The limits setting.** The design says the production limits are
     settable and does not name the setting. Built as
     `IDENTIKEY_NATIVE_HISTORY_LIMITS`, `name=value` pairs separated by
     commas; names are in the host document. An unknown name or a bad
     value stops the boot. The document size (8,192 bytes) is a wire
-    constant and has no name.
+    constant and has no name. After the recheck every limit has a
+    lowest and a highest value and there are rules across limits (see
+    R2 below).
 
 20. **A seed is paced like a POST, but only when it would store
     something.** A seed that finds every record already held is not
@@ -213,25 +234,94 @@ settled by this file. The owner or the designer decides.
     `refused:evidence-full`, `refused:rate` and `refused:busy`, as for
     POST.
 
-22. **Host tests the review listed that were not added.** Each needs
-    an instrument this lane does not have or belongs to a later stage:
-    - a statement-log comparison of a 1-record and a 500-record
+22. **Host tests the first review listed (state after the recheck).**
+    Added after the recheck, each with a small test hook:
+    - no authority table is read before sync step 7
+      (`nothing_before_step_seven_reads_the_authority_store`: the
+      tables are locked against reading by another connection, the
+      requests that fail at steps 2 to 6 are answered, and one that
+      reaches step 7 waits);
+    - signature work counted where it happens
+      (`signature_work_is_counted_where_it_happens`: proofs asked and
+      records checked, the lone genesis on POST, a ticket used twice);
+    - queues that fill, waits that run out, heavy beside light
+      (`pool_tests` in `native_history.rs` and
+      `queues_fill_wait_and_run_out_on_the_routes`);
+    - spacing against an observed store duration
+      (`pacing_follows_the_observed_store_duration`: the store call is
+      made slower by a known amount).
+    Still not performed, accepted as deferred by the second review:
+    - the statement-log comparison of a 1-record and a 500-record
       request for a XID that is not served (the closed-pool test shows
-      no statement runs; the log comparison would show the same thing
-      a second way);
-    - a trace that issuer-sync asks nothing about authority before
-      step 7 (the order is in the code and the refusal tests show the
-      store unchanged; no query tracer exists);
-    - counters of signature checks per request;
-    - real saturation of the queues and fairness of a heavy ingest
-      beside light ones (the caps are unit-tested as numbers; no load
-      harness exists);
-    - an upgrade of a populated database through 0019 and 0020 (both
-      are additive; no populated fixture exists);
-    - the spacing asserted against measured replay time;
-    - the provider journey as a fourth process over HTTP (stage 2,
-      with the desktop client).
-    Also not changed: one genesis record POSTed for a served identity
-    is verified before the verification workers are reached (the
-    review's optional remark). It is bounded by the writes in flight.
-    The host document says so.
+      no statement runs);
+    - an upgrade of a populated database (nothing is deployed; to be
+      run on a disposable populated copy before any deployed upgrade
+      is claimed);
+    - the provider journey as a fourth process over HTTP (stage 2).
+    One genesis record POSTed for a served identity is verified before
+    the verification workers are reached. Accepted by the second review
+    for now. The host document says what bounds each kind of signature
+    work, and the counter test shows this one.
+
+## After the recheck of 964fa78 (2026-12-10)
+
+Numbered R1 on, so they do not collide with the stage 2 numbers below.
+
+R1. **A committed sync is never answered `not-synced` by the host's own
+    doing (C1).** `ingest_chain_run` reads the head inside the
+    transaction and does nothing that can fail after the commit. One
+    case stays and cannot be removed by any code: a connection lost
+    while the database acknowledges the commit. The host then answers
+    `not-synced` and the records may be stored. The standard (section
+    7) and the host document say so, and say that a wallet reads
+    `not-synced` as "not known to be synced". Not changed: the store's
+    older `ingest_candidate` and `install_pin` still read the head
+    after their commit. For a POST that means a possible 500 after a
+    stored record, repaired by sending it again (`duplicate`). Those
+    functions are shared with the quf.5 and quf.8 lanes and were not in
+    the review's item.
+
+R2. **Limit ranges are the builder's numbers (C2).** The conductor
+    asked for finite ranges, checked arithmetic and rules across
+    fields. The design gives none of the numbers. The ranges and rules
+    are in the host document's table and in `LIMIT_RANGES`. Choices an
+    owner may want to change: the highest values (for example 256
+    writes in flight, 64 workers, a 256 MiB seed body, 8 GiB of bodies
+    in flight); a burst may not be over its rate, so an operator who
+    lowers `writes_per_minute` under 10 must lower `writes_burst` too;
+    queues and the queue wait may not be 0 (a host that refuses every
+    write is not a setting); the wait between writes is never over an
+    hour. A 0 is taken only where it closes the host to that work.
+
+R3. **Sync answers (C3), as narrowed by the conductor.** 413, 429 and
+    503 only for what is decided before the ticket is looked at. A
+    body that does not parse and a missing bearer value stay
+    `not-synced`, as before. The record cap is step 5, after the
+    ticket's one sync is spent, so a wallet whose chain is over a
+    provider's cap loses that ticket's sync and learns only
+    `not-synced`. It cannot tell that from any other refusal. Is a
+    wallet with more than 1,024 records to be told somewhere that it
+    cannot sync here? Nothing in r5 gives it a way.
+
+R4. **Ports (C4).** A present port is 1 to 5 digits and at most 65535,
+    read from the written text. Within that, leading zeros are allowed
+    (`:00443` is 443 and is dropped in the compared form) and so is
+    port 0: the standard forbids neither, and the conductor asked for
+    no rule beyond it. A declared host on port 0 never answers.
+
+R5. **Reader vector `held-against-agreed` (C6, and stage 2 entry 20).**
+    The desktop builder's finding was right. The case now carries
+    `then_the_new_set` (b and c reply, d is silent), `rounds: 2`, and
+    keeps its result: conflict, shape E. That is the first of the two
+    fixes entry 20 proposes, and it is what the client's own test
+    already does by hand. The explanation on
+    `held-differs-and-document-withheld` no longer says that supplying
+    the document gives conflict by itself. No signed bytes changed
+    (protocol `55ff7c3`).
+
+R6. **Migrations folded.** `0019_native_history_documents.sql` now
+    makes `native_history_documents` and `native_history_served`.
+    `0020` is deleted and `native_history_declared` never exists. A
+    database that ran the old 0019 or 0020 (only throwaway test and
+    journey databases did) must be made again. For the desktop lane
+    nothing else changes: no route, body or answer depends on it.

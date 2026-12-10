@@ -4,7 +4,8 @@ Stage 1 (wire and host). Keep this list current: a successor picks up
 from it.
 
 - [x] Change files (this directory).
-- [x] Migration `0019_native_history_documents.sql`; store additions in
+- [x] Migration `0019_native_history_documents.sql` (documents and the
+      served marker); store additions in
       `native_authority.rs` (`record_digests`, `chain_record`,
       `put_document`, `document`, `declare`, `declared`, `native_count`).
 - [x] `native_history.rs`: codec, flag, base, service description, GET.
@@ -15,7 +16,8 @@ from it.
 - [x] Alone mode `identikey-server native-history serve`, with optional
       built-in TLS; flag, base and mount in `main.rs`.
 - [x] Server tests of design section 10
-      (`native_history_tests.rs`, 30 tests, and the vector check).
+      (`native_history_tests.rs`, 38 tests, two pool tests in
+      `native_history.rs`, and the vector check).
 - [x] Wire standard and vectors in identikey-protocol (`f35de93`,
       corrected to design r5 in `aa596db`, vectors `4dc4c9e`):
       `docs/standards/identikey-native-history-service-v1.md` and
@@ -45,9 +47,9 @@ from it.
 
 Review of `69e57eb` (`groups/identikey-core-quf.7/reviews/2026-12-10-stage1-build.md`).
 
-- [x] B1 marker bound to the base: migration
-      `0020_native_history_served.sql`, `declare(xid, base)`,
-      `declared(base)` (`2e39100`).
+- [x] B1 marker bound to the base: table `native_history_served`,
+      `declare(xid, base)`, `declared(base)` (`2e39100`; the table is
+      made by 0019 since `f854969`).
 - [x] B2 a seed's rival at a handoff is charged as evidence before the
       store (`2e39100`).
 - [x] B3 no repeated map key at any depth (`2e39100`).
@@ -59,23 +61,56 @@ Review of `69e57eb` (`groups/identikey-core-quf.7/reviews/2026-12-10-stage1-buil
       boot (`2e39100`, journey `3768aa4`).
 - [x] B7 the journey compares bytes and passes with no locale set
       (`3768aa4`).
-- [x] B8, in part. Added: the tests named above, hand-written
-      expectations (`declared_uri_boundaries_by_hand`,
+- [x] B8. Added: the tests named above, hand-written expectations
+      (`declared_uri_boundaries_by_hand`,
       `answers_match_bytes_written_by_hand`, hand-encoded CBOR in
       `a_repeated_map_key_is_refused_before_any_work`), the strict
       vector check (`ab9b7f7`), the replay figures, the real account
-      route.
-- [ ] B8, not added (reasons in build-questions.md, entry 22): the
-      statement-log comparison of 1 and 500 records; a trace of
-      issuer-sync's authority queries before step 7; counters of
-      signature checks; real queue saturation and heavy-ingest
-      fairness; an upgrade of a populated database; spacing asserted
-      against measured replay; the provider journey as a fourth
+      route; and, after the recheck, the four admission tests under C5
+      below.
+- [ ] Not performed, accepted as deferred by the second review: the
+      statement-log comparison of 1 and 500 records for a XID that is
+      not served; an upgrade of a populated database (before any
+      deployed upgrade is claimed); the provider journey as a fourth
       process over HTTP (stage 2).
 - [ ] B9 delete `native-approval load-history` (design 4.4). **Not this
       lane's.** The quf.8 lane removes it after the over-HTTP sync
       journey passes with the desktop client. Until then the command
       stays.
+
+Recheck of `964fa78`
+(`groups/identikey-core-quf.7/reviews/2026-12-10-stage1-recheck.md`).
+
+- [x] C1 the head is read inside the chain-run transaction; nothing
+      fallible after the commit (`f854969`;
+      `a_committed_chain_run_needs_nothing_after_the_commit`,
+      `a_chain_run_whose_commit_fails_stores_nothing`). The lost
+      commit acknowledgement is stated in the standard and the host
+      document.
+- [x] C2 a range for every limit, checked arithmetic, rules across
+      limits (`2c7f539`;
+      `limits_have_finite_ranges_and_safe_combinations`,
+      `the_highest_limits_boot_and_an_impossible_count_is_an_error`).
+- [x] C3 sync: transport answers only before the ticket; the record
+      cap at step 5; one answer after (`2c7f539`, standard `f8ac77e`;
+      `sync_has_transport_answers_before_the_ticket_and_one_answer_after`).
+- [x] C4 the port read from the written text (`949b1cc`, vectors
+      `55ff7c3`; `declared_uri_boundaries_by_hand`).
+- [x] C5 `nothing_before_step_seven_reads_the_authority_store`,
+      `signature_work_is_counted_where_it_happens`, `pool_tests` and
+      `queues_fill_wait_and_run_out_on_the_routes`,
+      `pacing_follows_the_observed_store_duration` (`2c7f539`).
+- [x] C6 `held-against-agreed` has its second round; the
+      withheld-document explanation is corrected (`949b1cc`, vectors
+      `55ff7c3`).
+- [x] Pins: a compatible pin on an active prefix is synced
+      (`a_compatible_pin_on_an_active_prefix_is_synced`); build
+      question 18 and the standard corrected.
+- [x] PUT `duplicate` recorded as an amendment (standard 4.5 and
+      section 5, build question 7). The publisher's handling of it is
+      a desktop test this lane cannot add.
+- [x] Migrations folded into `0019_native_history_documents.sql`
+      (`f854969`); the table-name guard exempts one exact path.
 
 Stage 2 (desktop; identikey-desktop `main`). Keep current.
 
