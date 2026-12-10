@@ -114,6 +114,41 @@ The ranges are this program's. They are not part of the wire, and
 other hosts may run with other numbers. A wallet must not assume
 yours.
 
+**The ranges are ceilings and floors, not advice.** A value inside its
+range starts the host. It is not thereby right for your machine. Keep
+the defaults unless you have measured a reason, and read these first:
+
+- At the top, memory. `writes_in_flight` times `seed_body` may reach
+  8 GiB of request bodies, and decoding a body and copying its records
+  takes more than the body itself: allow two to three times the product.
+  `cache_mib` may reach 16 GiB by the host's own estimate, which is not
+  a measured bound. A seed body of 256 MiB is one request the host must
+  hold whole. Sixty-four workers are sixty-four processors' worth of
+  signature checking at once.
+- At the bottom, usefulness. A `post_body` or `seed_body` near 1,024
+  bytes cannot carry a record signed with ML-DSA-87: one such signature
+  is 4,627 bytes. The default `post_body` (94,208) is the largest valid
+  request. `seed_records=1` takes a new identity only at its first
+  record, so an identity that has ever changed cannot be seeded or
+  synced there. These settings are restrictive. They reveal nothing.
+
+Sizing, as a start:
+
+- Memory for bodies: `writes_in_flight` × `seed_body` × 3 should fit
+  beside the database's memory and the cache. The defaults come to
+  about 1.5 GiB at the very worst.
+- Workers: `trial_workers` + `ingest_workers` + 1 (the seed worker)
+  at or under the processors you give the host. The defaults use 5.
+- `seed_records` and `seed_body`: by the measured figures below, a
+  seed of 1,024 hybrid records is about 6 s of one processor and
+  about 7.5 MiB. Raise them only if your users' chains are longer, and
+  raise `queue_wait_ms` with them.
+- Rates: per source and an hour or a minute. Behind a terminator every
+  request has the terminator's address, so the per-source rates become
+  rates for everyone.
+
+The host never raises a limit by itself, and never by who is asking.
+
 Rules across limits, checked on the whole setting:
 
 - `spacing_min_ms` is at least 10, so two writes to one identity are
@@ -205,6 +240,16 @@ A long issuer-sync holds one identity's lock for the replay and for
 storing every new record. The queue wait above is a wait to start, not
 a limit on that time. A person with a key of a large identity can keep
 that identity busy; the caps and the spacing limit how often.
+
+**A POST or a seed can answer 500 after it stored.** The record is
+stored in one transaction, and then the host reads the head again and
+handles the document. If the database fails in that second part the
+answer is 500 with an empty body, and the record is there. This
+happens only for an identity the host serves or a seed that proved it
+names the host, so it tells a stranger nothing. A publisher must not
+count an error as stored or as not stored: it reads the bundle back,
+or sends the same record again and gets `duplicate`, which also
+repairs the document. Issuer-sync is different, as follows.
 
 **Issuer-sync answers (provider only).** Before the ticket is looked
 at: 413 for a body over `seed_body`, 429 for the source's rate, 503 for

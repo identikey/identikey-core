@@ -242,11 +242,20 @@ settled by this file. The owner or the designer decides.
       requests that fail at steps 2 to 6 are answered, and one that
       reaches step 7 waits);
     - signature work counted where it happens
-      (`signature_work_is_counted_where_it_happens`: proofs asked and
-      records checked, the lone genesis on POST, a ticket used twice);
+      (`proof_calls_and_verifier_attempts_are_counted_where_they_happen`:
+      proof calls and record-verifier attempts, the lone genesis on
+      POST, a ticket used twice. These count calls the host module
+      makes. They are not a count of signature checks: a proof call
+      that fails at the ticket verifies nothing, a trial replay is
+      counted whole before it runs, and the store's own replay is not
+      counted);
     - queues that fill, waits that run out, heavy beside light
       (`pool_tests` in `native_history.rs` and
-      `queues_fill_wait_and_run_out_on_the_routes`);
+      `queues_fill_wait_and_run_out_on_the_routes`, which hold permits
+      by hand; and, after the third review,
+      `a_running_heavy_ingest_leaves_a_worker_for_a_light_identity`,
+      which runs a real heavy ingest stopped inside the store call and
+      fails when stage 5 ignores the heavy class);
     - spacing against an observed store duration
       (`pacing_follows_the_observed_store_duration`: the store call is
       made slower by a known amount).
@@ -325,6 +334,16 @@ R6. **Migrations folded.** `0019_native_history_documents.sql` now
     database that ran the old 0019 or 0020 (only throwaway test and
     journey databases did) must be made again. For the desktop lane
     nothing else changes: no route, body or answer depends on it.
+
+R7. **After the third review (2026-12-10).** The reviewer's advice on
+    R2 and R3 is taken as documentation only. R2: the ranges are
+    ceilings and floors, not safe settings; the host document now says
+    what the extremes cost and gives sizing guidance. R3: one
+    `not-synced` answer stays. A provider-wide statement of its byte
+    and record caps, the same for everyone, so a wallet could compare
+    its chain before spending a ticket, would need its own agreed
+    contract and is not built. The counters and the two pace fields
+    that only tests read are compiled into tests only.
 
 ## Stage 2 (the desktop client, 2026-12-10)
 

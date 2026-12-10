@@ -16,7 +16,7 @@ from it.
 - [x] Alone mode `identikey-server native-history serve`, with optional
       built-in TLS; flag, base and mount in `main.rs`.
 - [x] Server tests of design section 10
-      (`native_history_tests.rs`, 38 tests, two pool tests in
+      (`native_history_tests.rs`, 39 tests, two pool tests in
       `native_history.rs`, and the vector check).
 - [x] Wire standard and vectors in identikey-protocol (`f35de93`,
       corrected to design r5 in `aa596db`, vectors `4dc4c9e`):
@@ -97,7 +97,8 @@ Recheck of `964fa78`
 - [x] C4 the port read from the written text (`949b1cc`, vectors
       `55ff7c3`; `declared_uri_boundaries_by_hand`).
 - [x] C5 `nothing_before_step_seven_reads_the_authority_store`,
-      `signature_work_is_counted_where_it_happens`, `pool_tests` and
+      `proof_calls_and_verifier_attempts_are_counted_where_they_happen`,
+      `pool_tests` and
       `queues_fill_wait_and_run_out_on_the_routes`,
       `pacing_follows_the_observed_store_duration` (`2c7f539`).
 - [x] C6 `held-against-agreed` has its second round; the
@@ -111,6 +112,29 @@ Recheck of `964fa78`
       a desktop test this lane cannot add.
 - [x] Migrations folded into `0019_native_history_documents.sql`
       (`f854969`); the table-name guard exempts one exact path.
+
+Third review of `cbe93d5`
+(`groups/identikey-core-quf.7/reviews/2026-12-10-stage1-recheck2.md`).
+
+- [x] D-1 a real heavy ingest, stopped inside the store call with its
+      worker: a second heavy request waits, a third is refused at
+      once, a light identity is written meanwhile, the waiting one's
+      wait runs out
+      (`a_running_heavy_ingest_leaves_a_worker_for_a_light_identity`).
+      The same scene with stage 5 ignoring the heavy class is run in
+      the test and must fail those checks.
+- [x] Counters named proof calls and record-verifier attempts, with
+      their limits stated; counters and `Pace.took`/`spacing` compiled
+      into tests only; the `ingest_chain_run` comment qualified.
+- [x] Host document: the ranges as ceilings with what the extremes
+      cost and sizing guidance; a POST can answer 500 after storing.
+      The same note for publishers is in the standard, 8.1.
+- [ ] Maintenance, for the owning lanes (not this one; do not change
+      here): `ingest_candidate` (through `apply`) and `install_pin` in
+      `native_authority.rs` read the head after their commit, so they
+      can return an error after storing. Move those reads inside the
+      transaction, as `ingest_chain_run` does. Until then a POST can
+      answer 500 after a stored record; a resend gives `duplicate`.
 
 Stage 2 (desktop; identikey-desktop `main`). Keep current.
 
