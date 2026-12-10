@@ -79,6 +79,11 @@ impl Outcome {
         }
     }
 
+    /// The outcome as the history service writes it on the wire.
+    pub fn wire(&self) -> String {
+        self.as_stored()
+    }
+
     fn changes_state(&self) -> bool {
         matches!(
             self,
@@ -417,6 +422,168 @@ impl NativeAuthority {
             .map(|r| r.record)
             .collect())
     }
+}
+
+/// What `put_document` did with the bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentPut {
+    Stored,
+    Held,
+    /// No stored chain record at that sequence commits to these bytes.
+    NotCommitted,
+}
+
+/// The kind, sequence, and digest of one stored record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordDigest {
+    pub kind: String,
+    pub seq: u64,
+    pub digest: [u8; 32],
+}
+
+pub const MAX_DOCUMENT: usize = 8_192;
+
+// Native history resolution (add-native-history-resolution). These read
+// and write no authority: they never move a head and never gate anything.
+impl NativeAuthority {
+    /// Digests of every stored record of `xid`, in stored order. No
+    /// record bytes are read and no lock is taken.
+    pub async fn record_digests(&self, xid: &[u8; 32]) -> Result<Vec<RecordDigest>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT kind, seq, digest FROM native_authority_records
+             WHERE xid = $1 ORDER BY ordinal",
+        )
+        .bind(xid.as_slice())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(RecordDigest {
+                kind: row.try_get("kind")?,
+                seq: u64::try_from(row.try_get::<i64, _>("seq")?)
+                    .map_err(|_| StoreError::Corrupt)?,
+                digest: bytes32(&row.try_get::<Vec<u8>, _>("digest")?)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The chain record at `seq`, if one is stored.
+    pub async fn chain_record(
+        &self,
+        xid: &[u8; 32],
+        seq: u64,
+    ) -> Result<Option<StoredRecord>, StoreError> {
+        let row = sqlx::query(
+            "SELECT seq, digest, unsigned, sigs FROM native_authority_records
+             WHERE xid = $1 AND seq = $2 AND kind = 'chain'",
+        )
+        .bind(xid.as_slice())
+        .bind(i64::try_from(seq).map_err(|_| StoreError::Corrupt)?)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let sigs_cbor: Vec<u8> = row.try_get("sigs")?;
+        Ok(Some(StoredRecord {
+            seq,
+            digest: bytes32(&row.try_get::<Vec<u8>, _>("digest")?)?,
+            unsigned: row.try_get("unsigned")?,
+            sigs: decode_sigs(&sigs_cbor).map_err(|_| StoreError::Corrupt)?,
+        }))
+    }
+
+    /// Stores document bytes only when the stored chain record at `seq`
+    /// commits to their SHA-256. The caller runs `document_projection`
+    /// first. The store does not decode the document.
+    pub async fn put_document(
+        &self,
+        xid: &[u8; 32],
+        seq: u64,
+        bytes: &[u8],
+    ) -> Result<DocumentPut, StoreError> {
+        if bytes.is_empty() || bytes.len() > MAX_DOCUMENT {
+            return Ok(DocumentPut::NotCommitted);
+        }
+        let Some(record) = self.chain_record(xid, seq).await? else {
+            return Ok(DocumentPut::NotCommitted);
+        };
+        let digest = sha256(bytes);
+        if committed_document(&record.unsigned) != Some(digest) {
+            return Ok(DocumentPut::NotCommitted);
+        }
+        let done = sqlx::query(
+            "INSERT INTO native_history_documents (xid, digest, bytes) VALUES ($1, $2, $3)
+             ON CONFLICT (xid, digest) DO NOTHING",
+        )
+        .bind(xid.as_slice())
+        .bind(digest.as_slice())
+        .bind(bytes)
+        .execute(&self.pool)
+        .await?;
+        if done.rows_affected() == 1 {
+            return Ok(DocumentPut::Stored);
+        }
+        match self.document(xid, &digest).await? {
+            Some(held) if held == bytes => Ok(DocumentPut::Held),
+            _ => Err(StoreError::Corrupt),
+        }
+    }
+
+    pub async fn document(
+        &self,
+        xid: &[u8; 32],
+        digest: &[u8; 32],
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(sqlx::query_scalar(
+            "SELECT bytes FROM native_history_documents WHERE xid = $1 AND digest = $2",
+        )
+        .bind(xid.as_slice())
+        .bind(digest.as_slice())
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Records that the XID's own document named this host. Never undone.
+    pub async fn declare(&self, xid: &[u8; 32]) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO native_history_declared (xid) VALUES ($1) ON CONFLICT (xid) DO NOTHING",
+        )
+        .bind(xid.as_slice())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Every XID that named this host. Read once at boot.
+    pub async fn declared(&self) -> Result<Vec<[u8; 32]>, StoreError> {
+        let rows: Vec<Vec<u8>> = sqlx::query_scalar("SELECT xid FROM native_history_declared")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(|b| bytes32(b)).collect()
+    }
+
+    /// How many native XIDs this database holds. Names no XID.
+    pub async fn native_count(&self) -> Result<u64, StoreError> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM authority_enrollments WHERE mode = 'native-v2'",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        u64::try_from(n).map_err(|_| StoreError::Corrupt)
+    }
+}
+
+/// The `document` digest a record commits to, if it has one.
+pub fn committed_document(unsigned: &[u8]) -> Option<[u8; 32]> {
+    let Value::Map(map) = Value::from_bytes(unsigned).ok()? else {
+        return None;
+    };
+    let (_, Value::Bytes(raw)) = map.iter().find(|(k, _)| k == "document")? else {
+        return None;
+    };
+    <[u8; 32]>::try_from(raw.as_slice()).ok()
 }
 
 fn refused(reason: &str) -> Ingested {
@@ -3106,6 +3273,8 @@ mod tests {
             "native_authority.rs",
             "0014_native_authority.sql",
             "0015_native_authority_superseded_conflict.sql",
+            // Foreign keys to the enrollment table only.
+            "0019_native_history_documents.sql",
         ];
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {

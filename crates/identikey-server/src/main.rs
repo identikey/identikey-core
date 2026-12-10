@@ -28,6 +28,10 @@ mod native_approval;
 #[cfg(test)]
 #[path = "native_approval_http.rs"]
 mod native_approval_http;
+mod native_history;
+#[cfg(test)]
+#[path = "native_history_tests.rs"]
+mod native_history_tests;
 mod pages;
 mod passkey_metadata;
 mod webauthn;
@@ -1957,6 +1961,11 @@ async fn main() -> Result<(), BoxError> {
         let args: Vec<String> = std::env::args().skip(2).collect();
         return native_approval::command(&args).await;
     }
+    if std::env::args().nth(1).as_deref() == Some("native-history") {
+        // The alone mode. It reads none of the OP's key material.
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        return native_history::command(&args).await;
+    }
     if std::env::args().nth(1).as_deref() == Some("group-approval") {
         let args: Vec<String> = std::env::args().skip(2).collect();
         return group_approval::command(&args).await;
@@ -2009,6 +2018,15 @@ async fn main() -> Result<(), BoxError> {
         group_approval::flag_from_env(std::env::var(group_approval::FLAG).ok().as_deref())?;
     let native_approval_on =
         native_approval::flag_from_env(std::env::var(native_approval::FLAG).ok().as_deref())?;
+    // The same for the native history service. A base that breaks the
+    // declared-host rules fails boot here, before a store is opened.
+    let native_history_config = if native_history::flag_from_env(
+        std::env::var(native_history::FLAG).ok().as_deref(),
+    )? {
+        Some(native_history::Config::from_env()?)
+    } else {
+        None
+    };
 
     let url = database_url(std::env::var("DATABASE_URL").ok())?;
     let store = KeysStore::connect(&url).await?;
@@ -2150,8 +2168,30 @@ async fn main() -> Result<(), BoxError> {
     if native_approval_on {
         tracing::info!("native approval mounted at /native-approval");
     }
+    // Issuer-sync exists only beside the approval routes: its ticket
+    // proof is the approval module's (design 4.6 steps 2 to 4).
+    let history = match native_history_config {
+        Some(config) => {
+            let history = native_history::NativeHistory::boot(
+                store.pool().clone(),
+                config,
+                native_history::Limits::default(),
+                native_approval_on.then(|| {
+                    native_history::approval_proof(
+                        store.pool().clone(),
+                        provider.issuer().to_string(),
+                    )
+                }),
+            )
+            .await?;
+            tracing::info!("native history mounted at /native-history");
+            Some(history)
+        }
+        None => None,
+    };
     axum::serve(
         listener,
+        native_history::with_native_history(
         native_approval::with_native_approval(
         group_approval::with_group_approval(
             group_witness::with_group_witness(
@@ -2173,6 +2213,8 @@ async fn main() -> Result<(), BoxError> {
             approval,
         ),
         native,
+        ),
+        history,
         )
         .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )

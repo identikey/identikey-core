@@ -37,9 +37,15 @@ a closed pool. A second process over the same database would not see a
 marker made by the first until it restarts, and answers 404 until then.
 The setup page says to run one process.
 
-**Issuer-sync's ticket proof is a seam (draft 4.6, D7).** Steps 2 to 4
-need one function from `native_approval.rs`. Until the quf.8 lane
-exports it, the handler takes the proof as an injected function
-(`TicketProof`), `main.rs` passes none, and the route answers 404. The
-tests of steps 5 to 9 inject a proof. The tests of steps 2 to 4 are
-marked ignored with that reason.
+**Issuer-sync's ticket proof is passed in (draft 4.6, D7).** Steps 2 to
+4 are `native_approval::sync_proof`, exported by the quf.8 lane in
+`9defa49`. The handler takes the proof as a function (`TicketProof`), so
+the alone mode, which has no approval tables, passes none and answers
+404 there. On the OP `main.rs` passes `approval_proof` only when the
+approval flag is also set.
+
+**A new-XID refusal in issuer-sync is `not-synced`.** The draft lists
+429 and 503 as load refusals that "depend on the source and on the host,
+never on the XID". The new-XID allowance and the host-full cap apply only
+when the provider held nothing, so naming them would say so. They are
+answered `not-synced`.
