@@ -176,6 +176,11 @@ Stage 2 (desktop; identikey-desktop `main`). Keep current.
       check, key opening and signature are one hold of the directory
       lock; F4 the provider journey requires each refusal by itself,
       counts signatures and has issuer pin cases. Questions S34 to S39.
+- [x] Second recheck (`reviews/2026-12-10-stage2-recheck2.md`): G1 no
+      signature after expiry; G2 one admission point for sync requests;
+      denial bounded by `exp`; poisoned session lock; busy-directory
+      text; view generation, lock and native-result guards in the page.
+      Questions S41 to S46. Open point S45.
 - [ ] The page's own `native_check` after `not-synced`, and the new
       Cancel on the syncing view, have not been run in the app (S33).
 - [x] Stage 2 questions S20 to S28 in

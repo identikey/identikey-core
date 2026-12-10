@@ -499,8 +499,14 @@ S33. **Not closed: the screen's own trigger.** After `not-synced` the
 
 S34. **The expiry boundary of the sync (F1).** For the sync and the
     resend that follows it the client is stricter than the approval
-    wire: nothing is sent at or after `exp` and nothing is accepted at
-    or after `exp`. The time left is `exp` minus the clock to the
+    wire: no request is admitted at or after `exp`, and no sync answer
+    is accepted at or after `exp`. (Narrowed after the second recheck.
+    This is about the sync's answer. The answer to the approval resend
+    is not checked against `exp` when it arrives: a 200 that arrives
+    after `exp` can describe an approval the server accepted before
+    it. And the time left is read at the admission point, just before
+    the bytes go out; it is not a guarantee about the instant they
+    leave the socket.) The time left is `exp` minus the clock to the
     clock's own precision (the system clock, not whole seconds), and
     it is what each sync request is given as its budget. The clock is
     read again after every answer in `issuer_sync` and again by the
@@ -521,14 +527,10 @@ S35. **Cancel and deny during the sync (F2).** The session mutex is
     and return at once. The sync reads the seal before every send and
     every quarter second of a `Retry-After` wait, and sends nothing
     after it; the approval is not resent whatever the sync answered.
-    The denial reaches the issuer as the standard's `deny` call, sent
-    by the approve call when the sync stops (it has the secret); if
-    that fails the session stays sealed and "Cancel again" sends it. A
-    sign-in reset or replaced during the sync is denied the same way.
-    Cost, stated plainly: the `deny` is sent when the sync's request in
-    flight ends, so up to that request's budget late (20 s at most, and
-    never past `exp`). The alternative was two holders of the secret at
-    once; the instruction was not to weaken its ownership.
+    (Corrected after the second recheck; the first version claimed the
+    denial takes "20 s at most, and never past `exp`", which the code
+    did not enforce, and claimed that nothing is sent after the seal,
+    which had a gap. See S41 and S42 for what is true now.)
     Still true and not changed: the mutex is held during the approval
     posts themselves, as before stage 2 (each 15 s at most, busy waits
     up to five minutes in total, ended at `exp`). Cancel does not
@@ -595,3 +597,82 @@ S40. **The provider run after the recheck (F4; amends S32).** S32
     before a transport call: it refuses when it reads the status,
     shows no review, opens no key, sends no approve and no sync, and
     its one call after that is the `deny` to the pinned issuer.
+
+## After the second stage 2 recheck (2026-12-10, `reviews/2026-12-10-stage2-recheck2.md`)
+
+S41. **One admission point for sync requests (G2; conductor's
+    ruling).** Ruling: a cancel, deny, reset or replacement that wins
+    must prevent dispatch; a request already admitted is described to
+    the person as in flight. Each sync has a gate with its own lock,
+    held only to read and write two flags and never across a request.
+    The transport asks the gate for admission after the request is
+    built (headers set, body copied) and immediately before the bytes
+    go out, for the first send and for every retry; the time left is
+    read there and is the request's budget. Cancel, deny, reset, a new
+    sign-in, a local refusal and a poisoned session lock all stop the
+    gate. Whoever takes the gate first wins. A stop that comes first:
+    the request is not sent. A request admitted first is "in flight"
+    from admission until the transport returns; it cannot be recalled,
+    and the view shown after the stop says one request had already
+    started. The session mutex is not held across the network wait.
+    What this does not cover: the approval posts themselves (before the
+    sync and the one resend after it) are still sent under the session
+    mutex, so a cancel waits for them rather than racing them.
+
+S42. **The denial after a sync (corrects S35; conductor's ruling).**
+    Ruling: a denial is not sent at or after `exp`; the ticket is dead
+    at the issuer by then. After the ticket's sync was tried, every
+    denial (after a cancel or deny, on "Cancel again", after a reset or
+    a replacement) is given the time left before `exp` as its whole
+    budget and is skipped when none is left; the person is then told
+    the sign-in had already expired and the server was not told. What
+    is true about timing: the denial starts when the sync's request in
+    flight ends and the session lock is free again, which can be behind
+    a call on a replacement session; it ends by `exp` or is not sent.
+    After a reset or replacement it is one try, with no session left to
+    keep a failed denial for. A denial with no sync behind it is
+    unchanged (the ordinary 15 s call).
+
+S43. **No signature after expiry (G1).** Moving the key opening inside
+    the directory hold (S36) left no clock check between the wait for
+    the directory, the key work and the signature. Approve now reads
+    the clock after the head is read under the hold and before the key
+    is opened, and again immediately before the signature. The rule is
+    the wire's inclusive one (`now > exp` refuses); at `exp` itself it
+    still signs.
+
+S44. **A poisoned session lock.** Every entry point now recovers the
+    guard. A poisoned lock means a call died part way through, so the
+    session is ended: removed, which stops its sync gate and wipes the
+    secret and the stored approval, and the poison is cleared so the
+    app stays usable. No denial is sent for it by that path; the ticket
+    expires at the issuer. Two limits, stated: if a sync was away and
+    returns normally it still sends its one denial; if the sync call
+    itself unwinds after the session was removed, the secret is wiped
+    and no denial is sent (an unwinding destructor does not start a
+    network call). A call that hangs without unwinding is not covered
+    by any of this.
+
+S45. **Open: the directory lock during a check of the hosts.**
+    `native_check` holds the wallet directory through its read of the
+    declared hosts. Approve waits five seconds for the directory and
+    then refuses the sign-in; it now says the app was busy checking
+    this identity's hosts and that the sign-in can be started again.
+    The cost: one slow declared host can hold the directory for its
+    20-second reply budget, so a sign-in approved while a check is
+    running can be refused although two other hosts answered. A host
+    cannot start the check by itself. Not changed in this pass by
+    instruction: the conflict hold is kept and the check's lock is
+    neither shortened nor dropped. Whether the check should read the
+    hosts outside the lock is open.
+
+S46. **The page (still not run in the app; S33 stays open).** Every
+    view now carries the number of its sign-in, and the page ignores a
+    sync notice whose number is not the one on screen. Results of the
+    native commands that come back after the wallet was locked or
+    opened are dropped. Locking the wallet ends a pending sign-in
+    through the engine (`reset`: the server is told it is denied, or
+    the running sync tells it), not only by hiding the controls. The
+    engine side of each has a Rust test; the page itself is only
+    type-checked.
+
