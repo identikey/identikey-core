@@ -2582,7 +2582,7 @@ async fn attach_page_finishes_a_first_party_sign_in(pool: PgPool) {
     let status_at = html[finish..].find("/native-approval/status").expect("status");
     let complete_at = html[finish..].find("/native-approval/complete").expect("complete");
     assert!(status_at < complete_at);
-    assert!(html.contains("finish(created.req)"));
+    assert!(html.contains("chosen = created.req"));
     let (req, cookie) = create_first_party(&world).await;
     let ticket = mint(&world, world.xid).await;
     assert_eq!(claim(&world, &ticket, &cookie).await, StatusCode::OK);
@@ -2806,6 +2806,13 @@ async fn attach_page_shows_the_claimed_identity_before_the_click(pool: PgPool) {
     let posted = attach_html.find("post('/native-approval/attach', { tkt, req, attach_secret })").expect("attach");
     assert!(shown < posted, "the page names the stored client before it posts that req");
     assert!(attach_html.contains("const req = stored.req;"));
+    // The click attaches the request the page showed, not whatever another
+    // tab stored since (r4 U1): it reads `chosen`, never storage.
+    let click = attach_html.find("getElementById('go').onclick").expect("go");
+    let click_end = click + attach_html[click..].find("post('/native-approval/claim'").expect("claim after go");
+    assert!(attach_html[click..click_end].contains("const req = chosen;"));
+    assert!(!attach_html[click..click_end].contains("loadStored"));
+    assert!(attach_html.contains("chosen = req;"));
     assert!(attach_html.contains("try { done = await post('/native-approval/complete'"));
     assert!(attach_html.contains("could not claim the ticket"));
     assert!(attach_html.contains("if (body.state !== 'created')"));

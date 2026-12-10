@@ -1568,7 +1568,14 @@ const clientId = meta.dataset.client || '';
 localStorage.setItem('identikey.native.req', JSON.stringify({ req: req, client_id: clientId }));
 const passkey = document.getElementById('passkey');
 passkey.search = location.search;
-function forget() { localStorage.removeItem('identikey.native.req'); }
+// Removes the stored entry only when it is this page's request, so one
+// tab ending does not drop another tab's live sign-in.
+function forget() {
+  try {
+    const stored = JSON.parse(localStorage.getItem('identikey.native.req') || 'null');
+    if (stored && stored.req === req) localStorage.removeItem('identikey.native.req');
+  } catch (e) { localStorage.removeItem('identikey.native.req'); }
+}
 function say(code) {
   if (code === 'bad-secret') return 'This browser is not the one that started the sign-in.';
   if (code === 'expired') return 'This sign-in expired. Start again.';
@@ -1628,7 +1635,13 @@ history.replaceState(null, '', location.pathname + location.search);
 const msg = document.getElementById('msg');
 const who = document.getElementById('who');
 const dot = hash.indexOf('.');
-function forget() { localStorage.removeItem('identikey.native.req'); }
+// The request this page showed and will attach. The click attaches this
+// one, not whatever another tab stored since.
+let chosen = null;
+function forget(req) {
+  const stored = loadStored();
+  if (!stored || stored.req === req) localStorage.removeItem('identikey.native.req');
+}
 function say(code) {
   if (code === 'bad-secret') return 'This browser is not the one that started the sign-in.';
   if (code === 'expired') return 'This sign-in expired. Start again.';
@@ -1664,12 +1677,12 @@ if (dot < 1) {
     try { body = await post('/native-approval/status', { req }); }
     catch (e) { setTimeout(() => finish(req), 1000); return; }
     if (body.error === 'busy') { setTimeout(() => finish(req), 1000); return; }
-    if (body.error === 'bad-secret') { forget(); msg.textContent = say(body.error); return; }
+    if (body.error === 'bad-secret') { forget(req); msg.textContent = say(body.error); return; }
     if (body.state === 'approved') {
       let done;
       try { done = await post('/native-approval/complete', { req }); }
       catch (e) { setTimeout(() => finish(req), 1000); return; }
-      if (done.session || done.redirect) { forget(); location.href = done.redirect || '/account'; return; }
+      if (done.session || done.redirect) { forget(req); location.href = done.redirect || '/account'; return; }
       if (done.error === 'busy') { setTimeout(() => finish(req), 1000); return; }
       if (done.error === 'start-again') {
         msg.textContent = say('start-again');
@@ -1680,7 +1693,7 @@ if (dot < 1) {
       return;
     }
     if (body.state && body.state !== 'created' && body.state !== 'attached') {
-      forget();
+      forget(req);
       if (body.state === 'start-again') document.getElementById('start').hidden = false;
       msg.textContent = say(body.state);
       return;
@@ -1699,12 +1712,13 @@ if (dot < 1) {
     try { body = await post('/native-approval/status', { req }); }
     catch (e) { setTimeout(offer, 1000); return; }
     if (body.error === 'bad-secret' || (body.state && body.state !== 'created')) {
-      forget();
+      forget(req);
       msg.textContent = 'No sign-in is waiting in this browser.';
       document.getElementById('start').hidden = false;
       return;
     }
     if (body.state !== 'created') { setTimeout(offer, 1000); return; }
+    chosen = req;
     if (stored.client_id) who.textContent = who.textContent + ' for ' + stored.client_id;
     document.getElementById('go').hidden = false;
   }
@@ -1716,15 +1730,14 @@ if (dot < 1) {
     if (!created.req) { msg.textContent = say(created.error); return; }
     localStorage.setItem('identikey.native.req', JSON.stringify({ req: created.req, client_id: '' }));
     document.getElementById('start').hidden = true;
+    chosen = created.req;
     document.getElementById('go').hidden = false;
-    finish(created.req);
   };
   document.getElementById('go').onclick = async () => {
     const button = document.getElementById('go');
     button.disabled = true;
-    const stored = loadStored();
-    if (!stored) { button.disabled = false; msg.textContent = 'No sign-in is waiting in this browser.'; return; }
-    const req = stored.req;
+    const req = chosen;
+    if (!req) { button.disabled = false; msg.textContent = 'No sign-in is waiting in this browser.'; return; }
     let body;
     try { body = await post('/native-approval/attach', { tkt, req, attach_secret }); }
     catch (e) { button.disabled = false; setTimeout(() => button.click(), 1000); return; }
