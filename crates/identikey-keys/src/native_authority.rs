@@ -3599,6 +3599,9 @@ mod tests {
             // Foreign keys to the enrollment table only.
             "0019_native_history_documents.sql",
             "0020_native_history_served.sql",
+            // Tests only: counts rows to show a refused request stored
+            // nothing, and puts a failing trigger on the record table.
+            "native_history_tests.rs",
         ];
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
