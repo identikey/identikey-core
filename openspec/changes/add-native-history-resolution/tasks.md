@@ -181,6 +181,11 @@ Stage 2 (desktop; identikey-desktop `main`). Keep current.
       denial bounded by `exp`; poisoned session lock; busy-directory
       text; view generation, lock and native-result guards in the page.
       Questions S41 to S46. Open point S45.
+- [x] Third recheck (`reviews/2026-12-10-stage2-recheck3.md`): H1 one
+      denial function with the deadline read at dispatch; H2 a begin
+      that was invalidated installs nothing and opens no browser;
+      view stamping, page guards, settlement guard. Questions S47 to
+      S52. Open points S45 and S51.
 - [ ] The page's own `native_check` after `not-synced`, and the new
       Cancel on the syncing view, have not been run in the app (S33).
 - [x] Stage 2 questions S20 to S28 in

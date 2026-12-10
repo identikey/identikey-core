@@ -525,8 +525,9 @@ S35. **Cancel and deny during the sync (F2).** The session mutex is
     are zeroized when dropped. While the sync runs, every other call
     answers at once and sends nothing. Cancel and deny seal the session
     and return at once. The sync reads the seal before every send and
-    every quarter second of a `Retry-After` wait, and sends nothing
-    after it; the approval is not resent whatever the sync answered.
+    every quarter second of a `Retry-After` wait; the approval is not
+    resent whatever the sync answered. (What can still go out after the
+    seal is in S41: a request already admitted.)
     (Corrected after the second recheck; the first version claimed the
     denial takes "20 s at most, and never past `exp`", which the code
     did not enforce, and claimed that nothing is sent after the seal,
@@ -626,9 +627,14 @@ S42. **The denial after a sync (corrects S35; conductor's ruling).**
     a replacement) is given the time left before `exp` as its whole
     budget and is skipped when none is left; the person is then told
     the sign-in had already expired and the server was not told. What
-    is true about timing: the denial starts when the sync's request in
-    flight ends and the session lock is free again, which can be behind
-    a call on a replacement session; it ends by `exp` or is not sent.
+    is true about timing (reworded after the third recheck, see S47):
+    the denial starts when the sync's request in flight ends and the
+    session lock is free again, which can be behind a call on a
+    replacement session. It is not dispatched at or after `exp`, and
+    its exchange is given a total timeout of the time left at dispatch.
+    That is what the code guarantees: a dispatch before `exp` and a
+    client-side timeout that ends at `exp`, not that the issuer has
+    stopped processing by then.
     After a reset or replacement it is one try, with no session left to
     keep a failed denial for. A denial with no sync behind it is
     unchanged (the ordinary 15 s call).
@@ -676,3 +682,77 @@ S46. **The page (still not run in the app; S33 stays open).** Every
     engine side of each has a Rust test; the page itself is only
     type-checked.
 
+## After the third stage 2 recheck (2026-12-10, `reviews/2026-12-10-stage2-recheck3.md`)
+
+S47. **One denial function (H1).** Every `deny` is sent by
+    `send_deny`. Its callers, which are all the sites there are:
+    cancel and deny (`tell_sealed`, also "Cancel again" and "Deny
+    again"), a refusal the app makes by itself (`refuse_in`), reset,
+    lock and a newer sign-in (`end_current`), a session found gone when
+    its sync returns (`post_stored`), the ticket of a begin that was
+    invalidated, and a begin whose browser could not be opened. Whether
+    the post-sync rule applies is read from the session
+    (`deny_not_after`: the sync was tried and a request was shown), not
+    chosen by the caller. The rule carries `exp` itself, not a sampled
+    duration. The transport asks for admission after any wait for its
+    own lock and after the request is built, immediately before
+    dispatch (`IssuerHttp::execute_admitted`, as the sync's transport
+    does in S41); the clock is read there, nothing is sent at or after
+    `exp`, and the budget is what is left at that moment. A denial with
+    no sync behind it is the ordinary 15 s call, unchanged. One reading
+    that reveals less was taken: the ticket of an invalidated begin is
+    not denied at or after the `exp` its mint stated.
+
+S48. **What a removed sign-in says.** When the sync returns and its
+    session was reset or replaced, the view now says which happened:
+    the server was sent the denial, the denial did not reach it, or the
+    sign-in had already expired and nothing was sent. Reset itself
+    answers "idle" and claims nothing.
+
+S49. **A begin that has not returned (H2).** A begin mints with the
+    session lock free. The engine counts everything that ends or
+    replaces a sign-in (reset and so lock, cancel, deny, a newer
+    begin), under the session lock. A begin reads the count in the same
+    locked step that ended the sign-in before it, and after the mint
+    installs its session only if the count has not moved; the check,
+    the install and the opening of the browser are one hold of the
+    session lock. An invalidated begin installs nothing, does not open
+    the browser, and denies the ticket it minted. A second gap is
+    closed the same way: the begin command waits for the wallet
+    directory before it reaches the engine, so a lock could reach the
+    engine first. The page names itself and numbers what it sends; a
+    reset records the number, and a begin from the same page with a
+    lower number is refused before it mints. In the page, lock always
+    starts a new epoch and calls reset, whatever is on screen, and a
+    result from an older epoch is dropped and no longer owns the busy
+    flag.
+
+S50. **Smaller corrections.** A view is marked with the sign-in that
+    produced it (the session there when the call started; a begin marks
+    its own), not with the newest number. The page takes a sync notice
+    only while the approve call is running, from the review, for the
+    same sign-in; Cancel during the sync applies its answer only to the
+    sign-in it was pressed on while that is still shown as syncing. The
+    native busy flag is cleared only by the epoch that set it. An
+    admitted sync request is settled by a drop guard, so a transport
+    panic also clears the gate's `in_flight`.
+
+S51. **Open: a cancel waits for an approval post.** Beside S45. The
+    approval posts (the first, and the one resend after a sync) and
+    their busy loop run under the session mutex, so cancel, deny, reset
+    and lock wait for them. One exchange can take 15 s (the client's
+    total timeout). While the issuer answers `busy` the loop sleeps and
+    posts again under the same hold until `exp` or five minutes of
+    waiting (`BUSY_LIMIT`), whichever is first; an approval's `exp` is at
+    most 300 s after attachment, so in practice the bound is `exp`. Nothing is
+    signed again in that time and the approval sent is the one the
+    person approved, so this is a delay of the cancel, not a second
+    approval. Not restructured in this pass by instruction. Whether the
+    posts should go through an admission gate like the sync's is open.
+
+S52. **The page, after its first run.** The Linux sign-in journey ran
+    the real page against the real engine at `e8bdc0c`. Two defects it
+    showed are fixed: a long identifier in a card row now wraps inside
+    the card, and the issuer menu is disabled while a sign-in is not
+    idle. The page changes in S49 and S50 are type-checked only; they
+    have not been run in the app.
