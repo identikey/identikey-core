@@ -1813,6 +1813,44 @@ fn settings_are_taken_as_written() {
     }
 }
 
+/// Boundary rows written by hand from the standard's section 3. They are
+/// in the protocol vectors beside `URI_TABLE`.
+pub(crate) const URI_EDGES: &[(&str, Result<&str, &str>)] = &[
+    ("HTTPS://host-a.example", Ok("https://host-a.example")),
+    ("https://HOST-A.EXAMPLE:443/", Ok("https://host-a.example")),
+    ("https://host-a.example:65535", Ok("https://host-a.example:65535")),
+    ("https://xn--nxasmq6b.example", Ok("https://xn--nxasmq6b.example")),
+    ("https://a.b", Ok("https://a.b")),
+    ("https://1a.example", Ok("https://1a.example")),
+    ("https://host-a.example/Path/x", Ok("https://host-a.example/Path/x")),
+    ("https://host-a.example.", Err("host")),
+    ("https://-a.example", Err("host")),
+    ("https://a-.example", Err("host")),
+    ("https://host_a.example", Err("host")),
+    ("https://a..example", Err("host")),
+    ("https://host%2da.example", Err("host")),
+    ("https://sub.localhost", Err("host")),
+    ("https://LOCALHOST", Err("host")),
+    ("https://1.2.3.4", Err("host")),
+    ("https://123.456", Err("host")),
+    ("https://[2001:db8::1]", Err("host")),
+    ("https://", Err("syntax")),
+    ("https://host-a.example:65536", Err("syntax")),
+    ("https://host-a.example:x", Err("syntax")),
+    ("https://host-a.example//a", Err("syntax")),
+    ("https://host-a.example/a\\b", Err("syntax")),
+    ("https://h\u{f6}st.example", Err("syntax")),
+    ("https://host-a.example/\u{e9}", Err("syntax")),
+    ("https://host-a.example/a\tb", Err("syntax")),
+    ("https://user:pw@host-a.example", Err("userinfo")),
+    ("https://host-a.example/a?", Err("query")),
+    ("https://host-a.example/#", Err("fragment")),
+    ("https://host-a.example/a/%2E%2E", Err("dot-segment")),
+    ("https://host-a.example/a/.", Err("dot-segment")),
+    ("ftp://host-a.example", Err("scheme")),
+    ("https:/host-a.example", Err("scheme")),
+];
+
 /// B4, item 12. The declared-host boundary, written out by hand. Every
 /// row is a rule of the standard's section 3 and not what a URL parser
 /// happens to accept.
@@ -1820,51 +1858,14 @@ fn settings_are_taken_as_written() {
 fn declared_uri_boundaries_by_hand() {
     let label63 = "a".repeat(63);
     let label64 = "a".repeat(64);
-    let ok: Vec<(String, String)> = vec![
-        ("HTTPS://host-a.example".into(), "https://host-a.example".into()),
-        ("https://HOST-A.EXAMPLE:443/".into(), "https://host-a.example".into()),
-        ("https://host-a.example:65535".into(), "https://host-a.example:65535".into()),
-        ("https://xn--nxasmq6b.example".into(), "https://xn--nxasmq6b.example".into()),
-        ("https://a.b".into(), "https://a.b".into()),
-        ("https://1a.example".into(), "https://1a.example".into()),
-        (format!("https://{label63}.example"), format!("https://{label63}.example")),
-        ("https://host-a.example/Path/x".into(), "https://host-a.example/Path/x".into()),
-    ];
-    for (uri, want) in &ok {
-        assert_eq!(declared_uri(uri).as_deref(), Ok(want.as_str()), "{uri}");
+    for (uri, want) in URI_EDGES {
+        assert_eq!(declared_uri(uri), want.map(str::to_string), "{uri}");
     }
-    let refused: Vec<(String, &str)> = vec![
-        (format!("https://{label64}.example"), "host"),
-        ("https://host-a.example.".into(), "host"),
-        ("https://-a.example".into(), "host"),
-        ("https://a-.example".into(), "host"),
-        ("https://host_a.example".into(), "host"),
-        ("https://a..example".into(), "host"),
-        ("https://host%2da.example".into(), "host"),
-        ("https://sub.localhost".into(), "host"),
-        ("https://LOCALHOST".into(), "host"),
-        ("https://1.2.3.4".into(), "host"),
-        ("https://123.456".into(), "host"),
-        ("https://[2001:db8::1]".into(), "host"),
-        ("https://".into(), "syntax"),
-        ("https://host-a.example:65536".into(), "syntax"),
-        ("https://host-a.example:x".into(), "syntax"),
-        ("https://host-a.example//a".into(), "syntax"),
-        ("https://host-a.example/a\\b".into(), "syntax"),
-        ("https://h\u{f6}st.example".into(), "syntax"),
-        ("https://host-a.example/\u{e9}".into(), "syntax"),
-        ("https://host-a.example/a\tb".into(), "syntax"),
-        ("https://user:pw@host-a.example".into(), "userinfo"),
-        ("https://host-a.example/a?".into(), "query"),
-        ("https://host-a.example/#".into(), "fragment"),
-        ("https://host-a.example/a/%2E%2E".into(), "dot-segment"),
-        ("https://host-a.example/a/.".into(), "dot-segment"),
-        ("ftp://host-a.example".into(), "scheme"),
-        ("https:/host-a.example".into(), "scheme"),
-    ];
-    for (uri, why) in &refused {
-        assert_eq!(declared_uri(uri), Err(*why), "{uri}");
-    }
+    assert_eq!(
+        declared_uri(&format!("https://{label63}.example")),
+        Ok(format!("https://{label63}.example"))
+    );
+    assert_eq!(declared_uri(&format!("https://{label64}.example")), Err("host"));
     let host253 = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(61));
     assert_eq!(host253.len(), 253);
     // 8 bytes of scheme and 253 of host is over the 255 the URI may have.

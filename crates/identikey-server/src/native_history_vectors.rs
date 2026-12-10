@@ -6,8 +6,8 @@
 //! generates with `../identikey-protocol/docs/standards/vectors/
 //! native-history-service-v1/native-history-service-v1.json` (or under
 //! `IDENTIKEY_PROTOCOL`). With `NATIVE_HISTORY_VECTORS_WRITE=1` it writes
-//! the file instead. With no protocol checkout beside this one it passes
-//! and says so.
+//! the file instead, and fails, so a run that wrote its own expectations
+//! is never a pass. With no protocol checkout beside this one it fails.
 
 #![allow(
     clippy::unwrap_used,
@@ -25,9 +25,10 @@ use axum::http::Request;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use identikey_auth::browser_approval::{
-    ApprovalPublicKey, ApprovalTranscript, ApprovalUse, sign_approval,
+    ApprovalPublicKey, ApprovalSignature, ApprovalTranscript, ApprovalUse, sign_approval,
+    verify_approval,
 };
-use identikey_auth::key::ClassicalPublicKey;
+use identikey_auth::key::{ClassicalPublicKey, ClassicalSignature};
 use identikey_auth::native_state::NativeState;
 use identikey_auth::{ClassicalAlg, SoftwareSigner};
 use identikey_keys::Xid;
@@ -39,7 +40,7 @@ use super::native_history::{
     Bundle, ProofRequest, Signed, SyncProof, TicketProof, declared_set, post_body, sync_body,
 };
 use super::native_history_tests::{
-    Answer, BASE_A, BASE_B, Ident, URI_TABLE, call, document, handoff, host_with, loose, public,
+    Answer, BASE_A, BASE_B, Ident, URI_EDGES, URI_TABLE, call, document, handoff, host_with, loose, public,
     send,
 };
 
@@ -125,6 +126,7 @@ fn material() -> Material {
 fn uris() -> Json {
     let rows: Vec<Json> = URI_TABLE
         .iter()
+        .chain(URI_EDGES)
         .map(|(uri, want)| match want {
             Ok(normal) => json!({ "uri": uri, "valid": true, "compared_as": normal }),
             Err(why) => json!({ "uri": uri, "valid": false, "reason": why }),
@@ -217,6 +219,17 @@ fn order(m: &Material) -> Json {
     })
 }
 
+/// The `xid` field of a record, read from its canonical bytes.
+fn record_xid(record: &[u8]) -> Option<[u8; 32]> {
+    let Some(super::native_history::Value::Map(map)) = super::native_history::Value::canonical(record) else {
+        return None;
+    };
+    map.iter().find(|(k, _)| k == "xid").and_then(|(_, v)| match v {
+        super::native_history::Value::Bytes(b) => b.as_slice().try_into().ok(),
+        _ => None,
+    })
+}
+
 fn evidence_sets(m: &Material) -> Json {
     let p = &m.prefix;
     let mut sets = Vec::new();
@@ -229,7 +242,11 @@ fn evidence_sets(m: &Material) -> Json {
             && outcomes[chain.len()..]
                 .iter()
                 .all(|o| matches!(o.as_str(), "conflict" | "retained" | "superseded"));
-        let computed = chain_ok && other_ok && matches!(status.as_str(), "conflict" | "superseded");
+        // Every record's xid is the held XID. It is read from the record
+        // bytes, not taken from the replay.
+        let held_xid = all.iter().all(|r| record_xid(&r.record) == Some(m.id.xid));
+        let computed =
+            chain_ok && other_ok && held_xid && matches!(status.as_str(), "conflict" | "superseded");
         assert_eq!(computed, valid, "{name}");
         sets.push(json!({
             "name": name, "shape": shape, "valid": valid, "why": why,
@@ -279,11 +296,23 @@ fn evidence_sets(m: &Material) -> Json {
     );
     add("duplicate-in-other", "B", with(&[&m.a]), vec![m.a.clone()], false, "a set holds nothing twice");
     add("empty-other", "A", with(&[&m.a]), vec![], false, "`other` is empty");
+    // A coherent set of another identity: every replay rule holds, and it
+    // is still not evidence about the held XID.
+    let mut foreign = Ident::new(7, &[BASE_A, BASE_B]);
+    foreign.extend(1);
+    add(
+        "foreign-identity",
+        "A",
+        foreign.chain.clone(),
+        vec![foreign.rival(2, 1)],
+        false,
+        "the records verify, and their xid is not the held XID",
+    );
     let mut bad_chain = with(&[&m.a]);
     bad_chain[2].sigs[0].sig[0] ^= 1;
     add("bad-supporting-chain", "A", bad_chain, vec![m.b.clone()], false, "a `chain` record is not accepted");
     json!({
-        "note": "A set is valid when, on an empty state, every `chain` record is accepted, every `other` record is conflict, retained, or superseded, `other` is not empty, and the final status is conflict or superseded. Every record's xid must also be the held XID.",
+        "note": "A set is valid when, on an empty state, every `chain` record is accepted, every `other` record is conflict, retained, or superseded, `other` is not empty, the final status is conflict or superseded, and every record's xid is the held XID (identity.xid).",
         "sets": sets,
     })
 }
@@ -360,23 +389,33 @@ fn reader(m: &Material) -> Json {
             "expect": { "result": "conflict", "sets": [ { "shape": "E",
                 "chain": full(&[&m.a]).iter().map(|r| hx(&r.digest())).collect::<Vec<_>>(),
                 "other": [hx(&m.b.digest())] } ] } }),
+        json!({ "name": "held-differs-and-document-withheld", "held": b(&full(&[&m.b]), &[], doc),
+            "replies": { BASE_A: ok(b(&full(&[&m.a]), &[], None)), BASE_B: ok(b(&full(&[&m.a]), &[], None)), BASE_C: silent() },
+            "expect": { "result": "document-missing", "why": "the read (9.1) ends at its step 6 before the held chain is compared (9.2). Nothing is stored and no set is kept. With the document present the same replies give conflict, shape E (held-against-agreed)" } }),
         json!({ "name": "reply-for-another-xid-is-not-a-reply", "held": held_1,
             "replies": { BASE_A: ok(hx(&Ident::new(2, &three).bundle().to_bytes())), BASE_B: ok(b(&m.prefix, &[], doc)), BASE_C: silent() },
             "expect": { "result": "unavailable" } }),
     ];
     json!({
-        "note": "Reader cases (standard section 9). `held` is the wallet's history file. Each reply is what one declared host returns. The declared set is read from the held document. These expectations were written from the rules and have not been run against a reader in the stage that generated this file: the desktop client must reproduce them.",
+        "note": "Reader cases (standard sections 9.1 and 9.2, in that order). `held` is the wallet's history file. Each reply is what one declared host returns. The declared set is read from the held document. NOT YET RUN: these expectations were written from the rules and no reader has executed them. The desktop client must reproduce them.",
         "declared": three,
         "cases": cases,
     })
 }
 
 fn sync_proof_from_transcript() -> TicketProof {
-    // Stands in for steps 2 to 4: a ticket whose secret is `app_secret`,
-    // attached, with this transcript and a verifying signature.
+    // Stands in for the ticket of steps 2 and 3: a ticket whose secret is
+    // `app_secret`, attached, that issued whatever transcript is sent. A
+    // live ticket has random bytes and cannot be a fixed vector; the host
+    // tests run those steps against real tickets. Step 4 is real here:
+    // the signature is verified by the approval standard's own rule.
     Arc::new(|request: ProofRequest| {
         Box::pin(async move {
-            let t = ApprovalTranscript::from_bytes(&request.transcript).ok()?;
+            let signature = ApprovalSignature::Classical(ClassicalSignature {
+                alg: ClassicalAlg::Ed25519,
+                bytes: request.sig.clone(),
+            });
+            let t = verify_approval(&request.transcript, &signature).ok()?;
             (request.app_secret == [0x5e; 32]).then(|| SyncProof {
                 xid: t.xid,
                 ast: t.authority_state,
@@ -557,6 +596,55 @@ async fn generate(pool: &PgPool) -> Json {
     let store = NativeAuthority::new(pool.clone());
     assert_eq!(store.status(&third.xid).await.unwrap().unwrap().head_seq, 3);
     drop(sync);
+    // Step 4, with fixed bytes: a signature by another key, and the first
+    // case of the browser approval vectors sent as it stands (its
+    // signature verifies; its XID and authority state are not this chain's).
+    let mut fixed = async |name: &str, rule: &str, tkt: [u8; 16], t: Vec<u8>, sig: Vec<u8>, want: &str| {
+        let body = sync_body(&tkt, &t, &sig, &third.chain);
+        let req = Request::builder()
+            .method("POST")
+            .uri("/native-history/v1/issuer-sync")
+            .header("authorization", format!("Bearer {secret}"))
+            .body(Body::from(body.clone()))
+            .unwrap();
+        let answer = send(&provider.app, req, [10, 0, 0, 1]).await;
+        assert_eq!(answer.outcome(), want, "{name}");
+        syncs.push(json!({ "name": name, "rule": rule, "request": hx(&body), "answer": answer_json(&answer) }));
+    };
+    let (t, _) = transcript(8, third.xid, head, &third.device);
+    let (_, other_sig) = transcript(8, third.xid, head, &[0x4d; 32]);
+    fixed("signature-by-another-key", "step 4", [8; 16], t, other_sig, "not-synced").await;
+    let approval: Json = serde_json::from_str(
+        &std::fs::read_to_string(
+            vector_path()
+                .expect("the protocol checkout")
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("browser-approval-v1/browser-approval-v1.json"),
+        )
+        .expect("the browser approval vectors"),
+    )
+    .unwrap();
+    let case = &approval["cases"][0];
+    assert_eq!((case["name"].as_str(), case["expect"].as_str()), (Some("first-party-ed25519"), Some("ok")));
+    let unhex = |v: &Json| -> Vec<u8> {
+        let text = v.as_str().unwrap();
+        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+    };
+    let vector_transcript = unhex(&case["transcript"]);
+    let vector_tkt = ApprovalTranscript::from_bytes(&vector_transcript).unwrap().ticket_id;
+    fixed(
+        "browser-approval-vector-first-party-ed25519",
+        "step 5: the signature verifies, and the transcript's XID and authority state are not the chain's",
+        vector_tkt,
+        vector_transcript,
+        unhex(&case["sig"]["sig"]),
+        "not-synced",
+    )
+    .await;
+    drop(fixed);
 
     let (outcomes_rival, _) = replay(&m.prefix.iter().chain([&m.a, &m.b, &m.c]).collect::<Vec<_>>());
     json!({
@@ -592,7 +680,7 @@ async fn generate(pool: &PgPool) -> Json {
         },
         "seeds": { "note": "PUT {base}/native-history/v1/{xid} on host A, in this order.", "rows": seeds },
         "issuer_sync": {
-            "note": "POST {issuer}/native-history/v1/issuer-sync with Authorization: Bearer <base64url of app_secret>. The provider's steps 2 to 4 (ticket, transcript, signature) are taken as passed for a ticket with this secret: their refusals need a live ticket and are byte-equal to the not-synced answer here. Rows run in order against one provider that starts empty.",
+            "note": "POST {issuer}/native-history/v1/issuer-sync with Authorization: Bearer <base64url of app_secret>. A live ticket holds random bytes, so steps 2 and 3 (the ticket and what it issued) are taken as passed for a ticket with this secret; the host's tests run them against real tickets, and their refusals are byte-equal to the not-synced answer here. Step 4 is real: each signature is verified by the approval standard's rule. Rows run in order against one provider that starts empty.",
             "app_secret": hx(&[0x5e; 32]),
             "xid": hx(&third.xid),
             "rows": syncs,
@@ -613,17 +701,27 @@ fn vector_path() -> Option<std::path::PathBuf> {
         .then(|| root.join("docs/standards/vectors/native-history-service-v1/native-history-service-v1.json"))
 }
 
+/// Fails when the protocol checkout is absent, when the file is missing,
+/// and when it differs. `NATIVE_HISTORY_VECTORS_WRITE=1` writes the file
+/// and then fails too: a run that wrote its own expectations has checked
+/// nothing. Run it again without the variable.
 #[sqlx::test(migrator = "identikey_keys::MIGRATOR")]
 async fn the_protocol_vectors_are_what_this_host_produces(pool: PgPool) {
     let generated = serde_json::to_string_pretty(&generate(&pool).await).unwrap() + "\n";
-    let Some(path) = vector_path() else {
-        eprintln!("no identikey-protocol checkout beside this one: vectors generated, not compared");
-        return;
-    };
+    let path = vector_path().unwrap_or_else(|| {
+        panic!(
+            "no identikey-protocol checkout beside this one (or under IDENTIKEY_PROTOCOL): \
+             the vectors cannot be compared, and that is a failure, not a pass"
+        )
+    });
     if std::env::var("NATIVE_HISTORY_VECTORS_WRITE").as_deref() == Ok("1") {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &generated).unwrap();
-        return;
+        panic!(
+            "wrote {}. This run compared nothing: review the diff and run again without \
+             NATIVE_HISTORY_VECTORS_WRITE",
+            path.display()
+        );
     }
     let on_disk = std::fs::read_to_string(&path).unwrap_or_else(|_| {
         panic!("{} is missing: run with NATIVE_HISTORY_VECTORS_WRITE=1", path.display())
