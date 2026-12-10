@@ -104,33 +104,73 @@ commas, for example
 
     IDENTIKEY_NATIVE_HISTORY_LIMITS=evidence_held=128,writes_per_minute=60
 
-Every value is a whole number. An unknown name, a value that is not a
-number, an empty setting, or a zero where the host needs at least one
-stops the boot. The same setting is read on the provider.
+Every value is a whole number written in digits only. The boot stops
+on an empty setting, an unknown name, a name given twice, a value that
+is not digits (no sign, no space, no decimal point), a value outside
+the range in the table, and a combination the rules under the table
+refuse. The same setting is read on the provider.
 
-Other hosts may run with other numbers. A wallet must not assume yours.
+The ranges are this program's. They are not part of the wire, and
+other hosts may run with other numbers. A wallet must not assume
+yours.
 
-| Limit | Default | Names |
-|---|---|---|
-| POST body | 94,208 bytes | `post_body` |
-| Seed or issuer-sync body | 16 MiB, 1,024 records | `seed_body`, `seed_records` |
-| Document | 8,192 bytes | fixed by the wire |
-| Writes from one source | 30 a minute, burst 10 | `writes_per_minute`, `writes_burst` |
-| Seeds and issuer-syncs from one source | 6 an hour, burst 2 | `seeds_per_hour`, `seeds_burst` |
-| Reads from one source | 120 a minute | `reads_per_minute` |
-| Writes in flight, reads in flight | 32, 16 | `writes_in_flight`, `reads_in_flight` |
-| Verification workers, queue | 2, 16 | `trial_workers`, `trial_queue` |
-| Store workers, queue | 2, 8 | `ingest_workers`, `ingest_queue` |
-| Seed and issuer-sync queue (one at a time) | 4 | `seed_queue` |
-| Longest wait in a queue | 10 s | `queue_wait_ms` |
-| Heavy identities, one at a time: a replay over 250 ms, or over 32 records before one has been timed | 250 ms, 32 | `heavy_replay_ms`, `heavy_records` |
-| Space between two writes for one identity | 250 ms, or 20 times the last write if longer | `spacing_min_ms`, `spacing_factor` |
-| Evidence records kept for one identity | 64 | `evidence_held` |
-| New evidence for one identity | 12 an hour, burst 4 | `evidence_per_hour`, `evidence_burst` |
-| New evidence for the whole host | 600 an hour | `evidence_host_per_hour` |
-| New identities | 120 an hour, burst 20 | `new_xids_per_hour`, `new_xids_burst` |
-| Identities on the host | 10,000 | `native_xids` |
-| Verified states kept in memory | 1,024 states, 256 MiB by estimate | `cache_states`, `cache_mib` |
+Rules across limits, checked on the whole setting:
+
+- `spacing_min_ms` is at least 10, so two writes to one identity are
+  always spaced, whatever `spacing_factor` is. The wait is never over
+  an hour.
+- `seed_body` is not under `post_body`.
+- `writes_in_flight` times `seed_body` is at most 8 GiB. That product
+  is the most request bytes the host can hold at once.
+- A burst is not over its rate: `writes_burst` and
+  `writes_per_minute`, `seeds_burst` and `seeds_per_hour`,
+  `evidence_burst` and `evidence_per_hour`, `new_xids_burst` and
+  `new_xids_per_hour`. So lowering a rate under its burst needs the
+  burst lowered with it.
+- `evidence_per_hour` is not over `evidence_host_per_hour`.
+
+A 0 is taken only for `evidence_held`, `native_xids`, `cache_states`,
+`cache_mib` and `spacing_factor`. For the first two it closes the host
+to that work (no evidence kept, no new identity). For the cache it
+turns the cache off. For the factor it leaves the minimum spacing. No
+0 removes a bound.
+
+| Limit | Name | Default | Lowest | Highest |
+|---|---|---|---|---|
+| POST body, bytes | `post_body` | 94,208 | 1,024 | 1,048,576 |
+| Seed or issuer-sync body, bytes | `seed_body` | 16,777,216 | 1,024 | 268,435,456 |
+| Seed or issuer-sync records | `seed_records` | 1,024 | 1 | 16,384 |
+| Document, bytes | fixed by the wire | 8,192 | | |
+| Writes from one source, a minute | `writes_per_minute` | 30 | 1 | 6,000 |
+| and their burst | `writes_burst` | 10 | 1 | 1,000 |
+| Seeds and issuer-syncs from one source, an hour | `seeds_per_hour` | 6 | 1 | 3,600 |
+| and their burst | `seeds_burst` | 2 | 1 | 100 |
+| Reads from one source, a minute | `reads_per_minute` | 120 | 1 | 60,000 |
+| Writes in flight | `writes_in_flight` | 32 | 1 | 256 |
+| Reads in flight | `reads_in_flight` | 16 | 1 | 1,024 |
+| Verification workers | `trial_workers` | 2 | 1 | 64 |
+| and their queue | `trial_queue` | 16 | 1 | 1,024 |
+| Store workers | `ingest_workers` | 2 | 1 | 64 |
+| and their queue | `ingest_queue` | 8 | 1 | 1,024 |
+| Seed and issuer-sync queue (one worker) | `seed_queue` | 4 | 1 | 64 |
+| Longest wait in a queue, ms | `queue_wait_ms` | 10,000 | 100 | 60,000 |
+| Heavy identity: a replay over this, ms | `heavy_replay_ms` | 250 | 1 | 10,000 |
+| or, before one has been timed, more records than this | `heavy_records` | 32 | 1 | 4,096 |
+| Least space between two writes for one identity, ms | `spacing_min_ms` | 250 | 10 | 3,600,000 |
+| or this many times the last store call, if longer | `spacing_factor` | 20 | 0 | 1,000 |
+| Evidence records kept for one identity | `evidence_held` | 64 | 0 | 1,024 |
+| New evidence for one identity, an hour | `evidence_per_hour` | 12 | 1 | 3,600 |
+| and its burst | `evidence_burst` | 4 | 1 | 1,000 |
+| New evidence for the whole host, an hour | `evidence_host_per_hour` | 600 | 1 | 1,000,000 |
+| New identities, an hour | `new_xids_per_hour` | 120 | 1 | 100,000 |
+| and their burst | `new_xids_burst` | 20 | 1 | 10,000 |
+| Identities on the host | `native_xids` | 10,000 | 0 | 10,000,000 |
+| Verified states kept in memory | `cache_states` | 1,024 | 0 | 1,000,000 |
+| and their size by estimate, MiB | `cache_mib` | 256 | 0 | 16,384 |
+
+Heavy identities are worked on one at a time in each pool, and never
+take more than one of its workers, so light identities are not held
+behind them.
 
 The memory figure is an estimate: twice the record and signature bytes
 each state was built from. It decides what the host drops first. It is
@@ -143,9 +183,45 @@ that would store something for an identity written to a moment ago is
 answered 429 with `Retry-After`. It does not apply between the records
 of one seed.
 
-One genesis record sent by POST for an identity the host serves is
-verified before the verification workers are reached. That work is
-bounded by the writes in flight, not by the two workers.
+**Where signature work is bounded.** Not all of it is bounded by the
+verification workers. In full:
+
+- A seed's chain and an issuer-sync's chain are verified on the one
+  seed worker, behind the seed queue.
+- A POST for a served identity replays what the host holds, and checks
+  the new record, on a verification worker, behind that queue.
+- One genesis record sent by POST for a served identity (a second
+  genesis, which becomes evidence) is verified once before the
+  verification workers are reached. That one check is bounded by the
+  writes in flight (32) and the source's write rate, not by the two
+  workers. It uses the same processors as everything else.
+- Each issuer-sync asks the approval routes for one ticket proof, which
+  is one signature check, also for a ticket that was used before. That
+  is bounded by the seed rate of the source and the writes in flight.
+- The store replays an identity again under its lock when it stores a
+  record. That is bounded by the store workers.
+
+A long issuer-sync holds one identity's lock for the replay and for
+storing every new record. The queue wait above is a wait to start, not
+a limit on that time. A person with a key of a large identity can keep
+that identity busy; the caps and the spacing limit how often.
+
+**Issuer-sync answers (provider only).** Before the ticket is looked
+at: 413 for a body over `seed_body`, 429 for the source's rate, 503 for
+the writes in flight, the last two with `Retry-After`. From the ticket
+on there is `synced` and one failure answer, 409 `not-synced`, with no
+`Retry-After`: also when the chain has more than `seed_records`
+records, and when no seed worker came free within `queue_wait_ms`. In
+both of those the ticket's one sync is already spent.
+
+`not-synced` means nothing was stored, with one exception. Storage is
+one transaction, and nothing that can fail runs between its commit and
+the answer. If the database connection is lost while the commit is
+being acknowledged, the host cannot know whether the commit took
+effect, answers `not-synced`, and the records may be there. The log
+has a `store error in issuer-sync` line when that can have happened.
+Nothing needs repair: the records are valid and the next approval
+shows which head the provider has.
 
 **Measured replay cost.** A release build on the development Mac
 (Apple silicon), 2026-12-10, while the machine was heavily loaded (load

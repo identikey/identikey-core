@@ -21,11 +21,12 @@ widens the write-set". The parent has widened it. So:
 - `native_history_documents (xid, digest, bytes)` holds document bytes.
   A row is written only for bytes a stored chain record commits to and
   that pass `document_projection`, as 4.1 requires.
-- `native_history_served (xid, base)` (migration
-  `0020_native_history_served.sql`) is the marker of 4.3. A row is
+- `native_history_served (xid, base)` is the marker of 4.3. A row is
   made for the base the identity's document was proved to name, and is
-  never removed. The first build's `native_history_declared (xid)`
-  from 0019 had no base; it stays in the schema and is not read.
+  never removed. Both tables are made by
+  `0019_native_history_documents.sql`. (An unreleased `0020` and a
+  marker table without a base existed during review. They were folded
+  away before anything was deployed.)
 
 The alone mode therefore reads no data directory at all. A database
 backup carries the documents and the markers with the records, so the
