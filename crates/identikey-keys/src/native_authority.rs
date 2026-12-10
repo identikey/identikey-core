@@ -3342,6 +3342,100 @@ mod tests {
         let _ = summary;
     }
 
+    /// The replay figures design section 5 asks for (quf.7): the time one
+    /// state-changing ingest holds the head lock, for a chain of 1,000
+    /// records signed with Ed25519 only, and one signed with Ed25519 and
+    /// ML-DSA-87. It prints; it asserts nothing about speed. Run it in a
+    /// release build:
+    ///
+    ///   cargo test --release -p identikey-keys --lib -- --ignored \
+    ///       replay_figures --nocapture
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "a measurement, run by hand in a release build"]
+    async fn replay_figures(pool: PgPool) {
+        use fips204::traits::SerDes as _;
+        const N: u64 = 1_000;
+        let (pq_pk, pq_sk) = fips204::ml_dsa_87::try_keygen().expect("ml-dsa-87 keygen");
+        let pq_public = pq_pk.into_bytes();
+        let store = NativeAuthority::new(pool.clone());
+        for (label, hybrid) in [("ed25519", false), ("ed25519+ml-dsa-87", true)] {
+            let secret = if hybrid { [181u8; 32] } else { [180u8; 32] };
+            let mut prev = None;
+            let mut rows = Vec::new();
+            let mut state = identikey_auth::native_state::NativeState::new();
+            let mut verify = std::time::Duration::ZERO;
+            let mut bytes = 0usize;
+            for seq in 1..=N {
+                let (unsigned, sigs, xid) = if hybrid {
+                    hybrid_record(&secret, &pq_sk, &pq_public, seq, prev)
+                } else {
+                    signed(&secret, seq, prev, vec![op(device().0, None)])
+                };
+                let started = std::time::Instant::now();
+                assert_eq!(state.observe(&unsigned, &sigs, true), "accepted", "{label} {seq}");
+                verify += started.elapsed();
+                bytes += unsigned.len() + sigs.iter().map(|s| s.sig.len()).sum::<usize>();
+                prev = Some(sha256(&unsigned));
+                rows.push((seq, unsigned, sigs, xid));
+            }
+            let xid = rows[0].3;
+            let unsound = state.summary(false);
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("INSERT INTO authority_enrollments (xid, mode) VALUES ($1, 'native-v2')")
+                .bind(xid.as_slice())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            for (seq, unsigned, sigs, _) in &rows[..rows.len() - 1] {
+                sqlx::query(
+                    "INSERT INTO native_authority_records (xid, digest, kind, seq, unsigned, sigs)
+                     VALUES ($1, $2, 'chain', $3, $4, $5)",
+                )
+                .bind(xid.as_slice())
+                .bind(sha256(unsigned).as_slice())
+                .bind(i64::try_from(*seq).unwrap())
+                .bind(unsigned)
+                .bind(encode_sigs(sigs))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            }
+            // The head is the record before the last, so the last can be
+            // ingested through the real path.
+            let head = sha256(&rows[rows.len() - 2].1);
+            sqlx::query(
+                "INSERT INTO native_authority_heads
+                    (xid, status, head_seq, head_digest, evidence_count,
+                     authority_if_sound, authority_if_unsound)
+                 VALUES ($1, 'active', $2, $3, 0, $4, $5)",
+            )
+            .bind(xid.as_slice())
+            .bind(i64::try_from(N - 1).unwrap())
+            .bind(head.as_slice())
+            .bind(head.as_slice())
+            .bind(unsound.authority.is_some().then(|| head.to_vec()))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            let replay = store.replay_elapsed(&xid).await.unwrap();
+            let last = rows.last().unwrap();
+            let started = std::time::Instant::now();
+            let got = store.ingest_candidate(&last.1, &last.2, true, None).await.unwrap();
+            let ingest = started.elapsed();
+            assert!(matches!(got.outcome, Outcome::Accepted), "{:?}", got.outcome);
+            println!(
+                "replay_figures alg={label} records={N} bytes={bytes} \
+                 verify_in_memory_ms={} store_replay_under_lock_ms={} one_ingest_at_{N}_ms={} \
+                 per_record_us={}",
+                verify.as_millis(),
+                replay.as_millis(),
+                ingest.as_millis(),
+                replay.as_micros() / u128::from(N - 1),
+            );
+        }
+    }
+
     /// Three linked records of one identity.
     fn run_of_three(secret: &[u8; 32]) -> (Vec<(Vec<u8>, Vec<RawSig>)>, [u8; 32]) {
         let mut out = Vec::new();

@@ -15,27 +15,67 @@ from it.
 - [x] Alone mode `identikey-server native-history serve`, with optional
       built-in TLS; flag, base and mount in `main.rs`.
 - [x] Server tests of design section 10
-      (`native_history_tests.rs`, 21 tests).
-- [x] Wire standard and vectors in identikey-protocol (`f35de93`):
+      (`native_history_tests.rs`, 30 tests, and the vector check).
+- [x] Wire standard and vectors in identikey-protocol (`f35de93`,
+      corrected to design r5 in `aa596db`, vectors `4dc4c9e`):
       `docs/standards/identikey-native-history-service-v1.md` and
       `docs/standards/vectors/native-history-service-v1/`. The vectors
-      are generated and checked by `native_history_vectors.rs`
-      (`NATIVE_HISTORY_VECTORS_WRITE=1` rewrites them). The `reader`
-      cases were written from the rules and no reader has run them.
+      are checked by `native_history_vectors.rs`. The check fails when
+      the identikey-protocol checkout is not beside this one.
+      `NATIVE_HISTORY_VECTORS_WRITE=1` rewrites the file and then
+      fails, so a write run is never a pass. The `reader` cases were
+      written from the rules and no reader has run them.
 - [x] `crates/identikey-server/docs/native-history-host.md`.
 - [x] `scripts/native-history-journey.sh` (host part: three alone hosts
-      over TLS, the vectors replayed, 8 checks). The wallet runs and
-      the provider run over HTTP wait for stage 2 and are listed at the
-      top of the script.
+      over TLS started with an empty environment, the vectors
+      replayed, the service description compared byte for byte, 12
+      boot refusals; 9 checks). The wallet runs and the provider run
+      over HTTP wait for stage 2 and are listed at the top of the
+      script.
 - [x] The account page test of design 4.5
-      (`hostile_record_text_does_not_reach_the_account_page`). It reads
-      the page through `native_account_html` after a real sync and
-      approval, not through the `/account` route with a session cookie.
-- [ ] Release replay figures for Ed25519 and ML-DSA-87 chains. Not
-      measured. The heavy class uses the design's 250 ms and 32 records
-      unchanged.
-- [ ] Delete `native-approval load-history` (design 4.4). **quf.8's
-      lane, after the sync journey passes.**
+      (`hostile_record_text_does_not_reach_the_account_page`): a real
+      sync and approval, then the real `/account` route with the
+      session cookie and its policy header.
+- [x] Release replay figures for Ed25519 and Ed25519 with ML-DSA-87
+      chains (`replay_figures` in `native_authority.rs`, ignored by
+      default). Under heavy load, 1,000
+      records: Ed25519 about 0.5 ms a record, hybrid about 5.8 ms a
+      record. Full figures in the host document. The heavy class keeps
+      the design's 250 ms and 32 records.
+
+Review of `69e57eb` (`groups/identikey-core-quf.7/reviews/2026-12-10-stage1-build.md`).
+
+- [x] B1 marker bound to the base: migration
+      `0020_native_history_served.sql`, `declare(xid, base)`,
+      `declared(base)` (`2e39100`).
+- [x] B2 a seed's rival at a handoff is charged as evidence before the
+      store (`2e39100`).
+- [x] B3 no repeated map key at any depth (`2e39100`).
+- [x] B4 the standard brought to design r5 (protocol `aa596db`); limits
+      settable through `IDENTIKEY_NATIVE_HISTORY_LIMITS` (`2e39100`).
+- [x] B5 issuer-sync stores all or none in one transaction
+      (`ingest_chain_run`); every failure is `not-synced` (`2e39100`).
+- [x] B6 the flag is exactly `1`; a set and bad flag or base stops the
+      boot (`2e39100`, journey `3768aa4`).
+- [x] B7 the journey compares bytes and passes with no locale set
+      (`3768aa4`).
+- [x] B8, in part. Added: the tests named above, hand-written
+      expectations (`declared_uri_boundaries_by_hand`,
+      `answers_match_bytes_written_by_hand`, hand-encoded CBOR in
+      `a_repeated_map_key_is_refused_before_any_work`), the strict
+      vector check (`ab9b7f7`), the replay figures, the real account
+      route.
+- [ ] B8, not added (reasons in build-questions.md, entry 22): the
+      statement-log comparison of 1 and 500 records; a trace of
+      issuer-sync's authority queries before step 7; counters of
+      signature checks; real queue saturation and heavy-ingest
+      fairness; an upgrade of a populated database; spacing asserted
+      against measured replay; the provider journey as a fourth
+      process over HTTP (stage 2).
+- [ ] B9 delete `native-approval load-history` (design 4.4). **Not this
+      lane's.** The quf.8 lane removes it after the over-HTTP sync
+      journey passes with the desktop client. Until then the command
+      stays.
 
 Stage 2 (desktop; identikey-desktop `main`). Keep current.
 

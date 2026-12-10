@@ -21,8 +21,11 @@ widens the write-set". The parent has widened it. So:
 - `native_history_documents (xid, digest, bytes)` holds document bytes.
   A row is written only for bytes a stored chain record commits to and
   that pass `document_projection`, as 4.1 requires.
-- `native_history_declared (xid)` is the marker of 4.3. A row is never
-  removed.
+- `native_history_served (xid, base)` (migration
+  `0020_native_history_served.sql`) is the marker of 4.3. A row is
+  made for the base the identity's document was proved to name, and is
+  never removed. The first build's `native_history_declared (xid)`
+  from 0019 had no base; it stays in the schema and is not read.
 
 The alone mode therefore reads no data directory at all. A database
 backup carries the documents and the markers with the records, so the
@@ -30,8 +33,9 @@ two half-restored states of 4.3 cannot arise.
 
 **The served check makes no statement (draft section 5, stage 2).** The
 draft allows "one lookup in a set loaded from the directory at boot and
-updated when a marker is made". The host loads the markers into memory
-at boot and adds to the set when it writes a marker row. For a XID it
+updated when a marker is made". The host loads the markers for its own base into
+memory at boot and adds to the set when it writes a marker row. A host
+started with another base loads none of them. For a XID it
 does not serve, GET and POST touch no table. The test runs them against
 a closed pool. A second process over the same database would not see a
 marker made by the first until it restarts, and answers 404 until then.
@@ -40,7 +44,8 @@ The setup page says to run one process.
 **Issuer-sync's ticket proof is passed in (draft 4.6, D7).** Steps 2 to
 4 are `native_approval::sync_proof`, exported by the quf.8 lane in
 `9defa49`. The handler takes the proof as a function (`TicketProof`), so
-the alone mode, which has no approval tables, passes none and answers
+the alone mode, which mounts no approval route (the tables exist, since
+the migrations are one set), passes none and answers
 404 there. On the OP `main.rs` passes `approval_proof` only when the
 approval flag is also set.
 
