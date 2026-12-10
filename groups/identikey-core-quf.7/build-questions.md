@@ -443,23 +443,37 @@ S29. **How the safe transport retry fits "one sync and one resend"
     attempted ends the sign-in (`stale-after-sync`) and drops the
     session.
 
-S30. **Deadlines (E2).** Every request of the history client has one
-    deadline for the whole reply (20 s, standard 9.1), not one for each
-    read. The reader still waits for every declared host, because a
+S30. **Deadlines (E2; corrected after the recheck, see S34 and S35).**
+    Every request of the history client has one deadline for the whole
+    reply (20 s, standard 9.1), not one for each read. What enforces it
+    is the request's own `.timeout(budget)`: in reqwest that is a total
+    timeout, kept by the blocking client and carried into the response
+    body, so it covers the connect, the headers and every read of the
+    body and ends a read that has stalled. The clock check in the
+    client's read loop is a second guard between reads; alone it could
+    not end a stalled read. (The first version of this entry gave the
+    loop the credit.) The reader still waits for every declared host, because a
     third reply can be evidence and evidence is found before votes are
     counted; it waits no longer than that host's deadline. Issuer-sync
     is lent the approval's `exp` and the engine's clock: nothing is sent
     at or after `exp`, each request may take only the time left, and a
     `Retry-After` that would end at or after `exp` is not waited for.
-    The session lock is held through the sync, so it is held no longer
-    than the approval lives (at most 300 s).
+    The first version of this entry said the session lock is held
+    through the sync and so no longer than the approval lives. Both
+    halves were wrong or are no longer true: see S34 (the boundary) and
+    S35 (the lock is not held during the sync).
 
 S31. **The conflict gate and the device-key commands (E3).**
     `device_authenticate` and `challenge_sign` now refuse once a
     conflict file exists, under the directory lock, before the key is
-    opened. `device_enroll` only reads the public key and is not gated.
-    Setup, genesis and a host change refuse before the passphrase and
-    before any request.
+    opened. `device_enroll` is not gated. It does not merely read a
+    saved public key: it opens the existing key-backed signer named in
+    `device.json` to obtain its public identity and checks the
+    fingerprint. It cannot create or replace a key (`create` is false,
+    and with no enrollment it answers `not-enrolled`), and it signs
+    nothing. Setup, genesis and a host change refuse before the
+    passphrase and before any request. The browser approval's own
+    signature was not covered by this entry; see S36.
 
 S32. **What the provider run found (E4a).** Against the OP at core
     `b05d24e` over HTTP, with the real engine: an identity the OP had
@@ -480,3 +494,104 @@ S33. **Not closed: the screen's own trigger.** After `not-synced` the
     page calls `native_check`. The journey runs the same check from
     Rust and asserts what it sends. The Svelte effect that starts it
     has not been run, because the app bundle is not to be rebuilt.
+
+## After the stage 2 recheck (2026-12-10, `reviews/2026-12-10-stage2-recheck.md`)
+
+S34. **The expiry boundary of the sync (F1).** For the sync and the
+    resend that follows it the client is stricter than the approval
+    wire: nothing is sent at or after `exp` and nothing is accepted at
+    or after `exp`. The time left is `exp` minus the clock to the
+    clock's own precision (the system clock, not whole seconds), and
+    it is what each sync request is given as its budget. The clock is
+    read again after every answer in `issuer_sync` and again by the
+    engine after the sync returns, for every outcome; at or after `exp`
+    the end is reported as `expired`, also when the sync's answer was
+    `synced`, `not-synced` or a transport error. The approval wire's
+    inclusive rule (`now > exp` refuses) is kept for an approval that
+    never met `stale-state`: the standard states it and the server
+    decides it.
+
+S35. **Cancel and deny during the sync (F2).** The session mutex is
+    not held while the sync runs. Ownership of the app secret is not
+    shared for that time: the secret is moved out of the session to the
+    sync and moved back when the sync returns, never copied, and wiped
+    if the session is gone by then. The stored transcript and signature
+    are zeroized when dropped. While the sync runs, every other call
+    answers at once and sends nothing. Cancel and deny seal the session
+    and return at once. The sync reads the seal before every send and
+    every quarter second of a `Retry-After` wait, and sends nothing
+    after it; the approval is not resent whatever the sync answered.
+    The denial reaches the issuer as the standard's `deny` call, sent
+    by the approve call when the sync stops (it has the secret); if
+    that fails the session stays sealed and "Cancel again" sends it. A
+    sign-in reset or replaced during the sync is denied the same way.
+    Cost, stated plainly: the `deny` is sent when the sync's request in
+    flight ends, so up to that request's budget late (20 s at most, and
+    never past `exp`). The alternative was two holders of the secret at
+    once; the instruction was not to weaken its ownership.
+    Still true and not changed: the mutex is held during the approval
+    posts themselves, as before stage 2 (each 15 s at most, busy waits
+    up to five minutes in total, ended at `exp`). Cancel does not
+    interrupt those.
+
+S36. **The approval's signature and the conflict gate (F3).** The
+    approve path read the head under the directory lock, released it,
+    and then opened the key and signed, twice over. It is now one hold
+    of the directory lock from the last conflict and head check,
+    through opening the device key, to the signature. The lock is
+    released before anything is sent and before issuer-sync, which
+    reads the directory. `run_approve` no longer has a head check of
+    its own before the key is opened: the engine's check under the hold
+    replaces it, with the same two refusals. A check that runs beside
+    the signing step finds the directory busy and writes nothing; it
+    writes its conflict after the signature. The approve path waits up
+    to five seconds for a directory another call holds, then refuses
+    the sign-in as it did before.
+
+S37. **Conductor's ruling: opening a key without signing while a
+    conflict file exists.** The reviewer asked whether `wallet_unlock`,
+    `wallet_xid` and adoption (`adopt_in`, `adopt_history`), and
+    `device_enroll` should be refused once a conflict file exists. They
+    open a key to read a public value or to unlock; none of them signs.
+    Ruling (conductor, 2026-12-10): the design's rule is that nothing
+    signs, signs in or approves. Opening a key to read a public value
+    or to unlock is not prohibited. They are left as they are.
+
+S38. **Issuer-sync refuses an approval that names another issuer.**
+    Added with F4. The engine never asks for this (it checks the
+    ticket's `iss` against the session before it signs), but the sync
+    now checks by itself that the stored transcript names the issuer it
+    is about to send to, and sends nothing otherwise. An approval is
+    shown only to the issuer it names.
+
+S39. **The panic test of E1.** `a_sync_attempt_whose_answer_never_came_
+    is_still_the_one_sync` proves that `Attempted` is written before
+    the sync is called and that a sync call that never returns leaves
+    the session with its secret. It does not prove that the app
+    recovers from a panicking worker thread. In the app a sync that
+    fails returns an outcome and the session ends, with the state
+    already written; that has its own test now.
+
+S40. **The provider run after the recheck (F4; amends S32).** S32
+    claimed more than its test required: the refusal loop accepted a
+    case that never reached the sync, and it counted key openings, not
+    signatures. `journey_provider` now requires, for each of ahead,
+    diverged and frozen by itself: the sign-in ends as `not-synced`,
+    exactly one issuer-sync was sent, the answer was 409 with the one
+    refusal body, and the check of the identity's own hosts that
+    follows asked those hosts and only read. The three bodies are
+    compared with each other. Signatures are counted at the signing
+    call. New pin cases: a sign-in begun at an unpinned issuer (the
+    OP's real address, which would answer), the loopback issuer with
+    the dev setting off, a ticket whose status names another issuer,
+    and issuer-sync asked for an unpinned issuer or with an approval
+    naming another issuer. The test transports no longer refuse a URL
+    outside the pinned issuer: they send it and record it, so the
+    refusal has to be the engine's. Checked once by removing the
+    engine's two `require_pinned` calls (not committed): the journey
+    failed with "the engine's transport was called: POST
+    http://127.0.0.1:<port>/native-approval/tickets". For the ticket
+    whose status names another issuer the engine has nothing to refuse
+    before a transport call: it refuses when it reads the status,
+    shows no review, opens no key, sends no approve and no sync, and
+    its one call after that is the `deny` to the pinned issuer.

@@ -168,8 +168,16 @@ Stage 2 (desktop; identikey-desktop `main`). Keep current.
       conflict gate before genesis, setup, host change and both
       device-key commands; E4 the provider run, the two former-list
       tests, the gate in a new process. Shape A order by compared URI.
-- [ ] The page's own `native_check` after `not-synced` has not been
-      run in the app (S33).
+- [x] Stage 2 recheck (`reviews/2026-12-10-stage2-recheck.md`): F1
+      the sync and its resend end at `exp` exclusive, with the time
+      left to the clock's precision; F2 cancel and deny seal the
+      session during the sync, the app secret is moved and not copied,
+      the syncing view has Cancel; F3 the approval's conflict and head
+      check, key opening and signature are one hold of the directory
+      lock; F4 the provider journey requires each refusal by itself,
+      counts signatures and has issuer pin cases. Questions S34 to S39.
+- [ ] The page's own `native_check` after `not-synced`, and the new
+      Cancel on the syncing view, have not been run in the app (S33).
 - [x] Stage 2 questions S20 to S28 in
       `groups/identikey-core-quf.7/build-questions.md`.
 - [x] Bead note.
