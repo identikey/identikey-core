@@ -96,6 +96,14 @@ put("seed.req", seed["request"]); put("seed.want", seed["answer"]["body"])
 again = [r for r in v["seeds"]["rows"] if r["name"] == "accepted-again"][0]
 put("seed-again.want", again["answer"]["body"])
 for name, b in v["bundles"].items(): put(f"bundle.{name}", b["bytes"])
+# The service description of each host, encoded here by hand: a map of two
+# pairs, "base" before "service" (the order of their encoded keys).
+service = b"identikey-native-history-service-v1"
+for letter, base in zip("abc", v["identity"]["hosts"]):
+    raw = base.encode()
+    assert 24 <= len(raw) < 256 and len(service) == 35
+    put(f"describe.{letter}", (b"\xa2\x64base\x78" + bytes([len(raw)]) + raw + b"\x67service\x78\x23" + service).hex())
+assert bytes.fromhex(v["host"]["service_description"]) == open(os.path.join(out, "describe.a"), "rb").read()
 # The superseded row runs against a second identity whose seed is not in the file.
 rows("publish", v["publish"]["rows"], lambda r: r["name"].startswith("superseded"))
 ns = v["not_served"]
@@ -115,7 +123,9 @@ free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",
 declare -a NAME PORT
 start_host() {
   local i=$1 h=${HOSTS[$1]}
-  IDENTIKEY_NATIVE_HISTORY_BASE="${BASES[$i]}" DATABASE_URL="$PG/${RUN}_$h" \
+  # A clean environment: the host gets its database, its base, and nothing
+  # else. No wrap key, signing key, salt, or any other setting of the OP.
+  env -i PATH="$PATH" IDENTIKEY_NATIVE_HISTORY_BASE="${BASES[$i]}" DATABASE_URL="$PG/${RUN}_$h" \
     "$BIN" native-history serve --bind "127.0.0.1:${PORT[$i]}" \
     --tls-cert "$WORK/$h.pem" --tls-key "$WORK/$h.key" >>"$WORK/$h.log" 2>&1 &
   PIDS[$i]=$!
@@ -146,6 +156,10 @@ http_patient() {
   done
   printf '%s' "$status"
 }
+
+# The header lines of a response, lower-cased, without the line ends.
+# Headers are ASCII; this does not depend on the caller's locale.
+header_names() { LC_ALL=C tr -d '\r' <"$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 
 wait_ready() {
   local i=$1
@@ -180,7 +194,8 @@ expect() { # name, wanted status, got status, wanted body file
 for i in 0 1 2; do
   status="$(http "$i" GET /native-history/v1)"
   [ "$status" = 200 ] || fail "service description on ${HOSTS[$i]}: $status"
-  grep -q "${BASES[$i]}" "$WORK/got" || fail "host ${HOSTS[$i]} does not state its base"
+  # The body is CBOR. It is compared as bytes, never searched as text.
+  cmp -s "$WORK/got" "$WORK/describe.${HOSTS[$i]}" || fail "host ${HOSTS[$i]} does not state its base"
 done
 pass "three hosts answer over TLS under their declared names and state their bases"
 
@@ -199,8 +214,11 @@ pass "not served: GET is 404 and the five POST probes get the one answer of the 
 for i in 0 1 2; do
   expect "seed on ${HOSTS[$i]}" 200 "$(http_patient "$i" PUT "/native-history/v1/$XID" "$WORK/seed.req")" "$WORK/seed.want"
   expect "GET after the seed on ${HOSTS[$i]}" 200 "$(http "$i" GET "/native-history/v1/$XID")" "$WORK/bundle.four-records"
-  grep -qi '^cache-control: no-store' "$WORK/got.headers" || fail "no-store is missing"
-  grep -qiE '^(etag|last-modified|access-control-)' "$WORK/got.headers" && fail "a header the standard forbids"
+  header_names "$WORK/got.headers" >"$WORK/got.names"
+  grep -qx 'cache-control: no-store' "$WORK/got.names" || fail "no-store is missing"
+  if grep -qE '^(etag|last-modified|access-control-[a-z-]*|vary):' "$WORK/got.names"; then
+    fail "a header the standard forbids"
+  fi
 done
 expect "the same seed again on a" 200 "$(http_patient 0 PUT "/native-history/v1/$XID" "$WORK/seed.req")" "$WORK/seed-again.want"
 pass "seeded three hosts; each serves the four-record bundle byte for byte; a repeated seed stores nothing"
@@ -234,10 +252,45 @@ done
 pass "the alone host has no issuer-sync and no provider route"
 
 # 8. The host's own log never holds a source address.
-if grep -hE '127\.0\.0\.1:[0-9]+' "$WORK"/?.log | grep -v 'listening' | grep -q .; then
+if LC_ALL=C grep -ahE '127\.0\.0\.1:[0-9]+' "$WORK"/?.log | LC_ALL=C grep -av 'listening' | LC_ALL=C grep -aq .; then
   fail "a host log line holds a source address"
 fi
 pass "no host log line holds a source address"
+
+# 9. Settings are taken as written. Each of these must stop the boot, in
+# the alone mode and on the provider, before anything is served.
+must_not_boot() { # name, wanted text in the error, then the command
+  local name=$1 want=$2
+  shift 2
+  if "$@" >"$WORK/boot.log" 2>&1; then
+    fail "$name: the process started"
+  fi
+  LC_ALL=C grep -aq "$want" "$WORK/boot.log" || { cat "$WORK/boot.log"; fail "$name: stopped for another reason"; }
+}
+ALONE=("$BIN" native-history serve --bind 127.0.0.1:0)
+DB="DATABASE_URL=$PG/${RUN}_a"
+must_not_boot "an empty base" "not a valid declared host" env -i PATH="$PATH" "$DB" IDENTIKEY_NATIVE_HISTORY_BASE= "${ALONE[@]}"
+must_not_boot "a padded base" "not a valid declared host" env -i PATH="$PATH" "$DB" "IDENTIKEY_NATIVE_HISTORY_BASE= ${BASES[0]}" "${ALONE[@]}"
+must_not_boot "an http base" "not a valid declared host" env -i PATH="$PATH" "$DB" IDENTIKEY_NATIVE_HISTORY_BASE=http://host-a.native-history.test "${ALONE[@]}"
+must_not_boot "an address as base" "not a valid declared host" env -i PATH="$PATH" "$DB" IDENTIKEY_NATIVE_HISTORY_BASE=https://127.0.0.1 "${ALONE[@]}"
+must_not_boot "an unknown limit" "unknown limit" env -i PATH="$PATH" "$DB" "IDENTIKEY_NATIVE_HISTORY_BASE=${BASES[0]}" IDENTIKEY_NATIVE_HISTORY_LIMITS=nope=1 "${ALONE[@]}"
+must_not_boot "an empty limits setting" "IDENTIKEY_NATIVE_HISTORY_LIMITS" env -i PATH="$PATH" "$DB" "IDENTIKEY_NATIVE_HISTORY_BASE=${BASES[0]}" IDENTIKEY_NATIVE_HISTORY_LIMITS= "${ALONE[@]}"
+# What a provider reads before it reaches this flag. The wrap key is a
+# throwaway made here; no database is opened before the flag is judged.
+OP=(WEBAUTHN_RP_ID=localhost WEBAUTHN_EXPECTED_ORIGIN=http://127.0.0.1:8080
+  "IDENTIKEY_MANAGED_WRAP_KEY=$(openssl rand -hex 32)")
+for value in "" " " " 1" "1 " "true" "0"; do
+  must_not_boot "the flag set to '$value' on the provider" "must be unset or exactly 1" \
+    env -i PATH="$PATH" "$DB" "${OP[@]}" "IDENTIKEY_NATIVE_HISTORY=$value" "$BIN"
+done
+# The same provider settings with the flag unset get past the flag: the
+# refusals above are the flag's and nothing else's. It then stops at the
+# next thing a provider needs, which this script does not give it.
+if env -i PATH="$PATH" DATABASE_URL=postgres://nobody@127.0.0.1:1/none "${OP[@]}" "$BIN" >"$WORK/boot.log" 2>&1; then
+  fail "a provider with no database started"
+fi
+LC_ALL=C grep -aq "must be unset or exactly 1" "$WORK/boot.log" && fail "an unset flag was refused"
+pass "an empty, padded or invalid base, limit or flag stops the boot (12 cases); an unset flag does not"
 
 say
 say "$PASSED checks passed."
