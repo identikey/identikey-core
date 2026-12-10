@@ -37,11 +37,24 @@ from it.
 - [ ] Delete `native-approval load-history` (design 4.4). **quf.8's
       lane, after the sync journey passes.**
 
-Stage 2 (desktop; the desktop conductor's):
+Stage 2 (desktop; identikey-desktop `main`). Keep current.
 
-- [ ] `native_resolution.rs`: client, both ports, `issuer_sync`,
-      commands (design sections 7 to 9).
-- [ ] `native_history.rs`: evidence sets, conflict file, signing gate,
-      `accepted_head` rules, mark, former-host list.
-- [ ] `browser_approval.rs`: sync and one resend after `stale-state` (D1).
-- [ ] The desktop runs of the journey script.
+- [x] `native_resolution.rs`: URI rules, resolver document, HTTPS client
+      (reqwest, already a dependency; no `ureq` in the lock), both
+      ports, `issuer_sync`, `setup_in`, `adopt_in`, `change_hosts_in`,
+      `check_in`, commands `native_status|setup|adopt|publish|check`
+      (desktop `3479b68`).
+- [x] `native_history.rs`: evidence sets, conflict file, signing gate,
+      `accepted_head` rules, mark, former-host list and reconcile,
+      publication job and receipt, `publish`, `adopt_history` (`3479b68`).
+- [x] `browser_approval.rs`: one sync and one resend after `stale-state`
+      (D1 option 1), "syncing" view, three engine tests (`3479b68`).
+- [ ] Tests in `native_resolution.rs`: protocol vectors (`declared_uris`,
+      `order`, `evidence_sets`, `reader`), an in-memory host, the
+      scenarios of design 7.5, 8.6 and section 10.
+- [ ] UI: `src/lib/identity.ts`, `src/routes/+page.svelte` (setup,
+      publish state, check, conflict, former hosts, text after a sync).
+- [ ] Journey: ignored tests `journey_*` in `native_resolution.rs` and
+      the wallet part of `scripts/native-history-journey.sh`.
+- [ ] Stage 2 questions in `groups/identikey-core-quf.7/build-questions.md`.
+- [ ] Bead note (`bd update identikey-core-quf.7 --append-notes`).
