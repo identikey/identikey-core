@@ -639,8 +639,12 @@ impl NativeAuthority {
             insert_record(&mut tx, one, Kind::Chain).await?;
         }
         write_head(&mut tx, xid, &state).await?;
+        // The head is read inside the transaction. After the commit
+        // nothing runs that can fail, so a committed run is never
+        // reported as an error. (A commit whose acknowledgement is lost
+        // with the connection is the one case no caller can decide.)
+        let head = read_head(&mut tx, xid).await?;
         tx.commit().await.map_err(map_busy)?;
-        let head = self.status(xid).await?;
         Ok(Ingested {
             outcome: Outcome::Accepted,
             head,
@@ -3557,6 +3561,88 @@ mod tests {
         assert_eq!(rows_for(&pool, &xid).await, (1, 1, 3));
     }
 
+    /// Recheck C1. Once the run is committed the answer is `accepted`:
+    /// nothing that can fail runs after the commit. The pool here has one
+    /// connection, and another task takes it the moment the transaction
+    /// gives it back and keeps it, so any statement after the commit
+    /// would time out waiting for a connection.
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn a_committed_chain_run_needs_nothing_after_the_commit(
+        opts: sqlx::postgres::PgPoolOptions,
+        connect: sqlx::postgres::PgConnectOptions,
+    ) {
+        let pool = opts
+            .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_secs(2))
+            .connect_with(connect)
+            .await
+            .unwrap();
+        let store = NativeAuthority::new(pool.clone());
+        let (run, xid) = run_of_three(&[176u8; 32]);
+        let first = pool.acquire().await.unwrap();
+        let ingest = tokio::spawn(async move {
+            let view: Vec<(&[u8], &[RawSig])> =
+                run.iter().map(|(b, s)| (b.as_slice(), s.as_slice())).collect();
+            store.ingest_chain_run(&xid, &view, true).await
+        });
+        // The run is now waiting for the connection, and the thief behind it.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let (took, taken) = tokio::sync::oneshot::channel::<()>();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let thief_pool = pool.clone();
+        let thief = tokio::spawn(async move {
+            let conn = thief_pool.acquire().await.unwrap();
+            let _ = took.send(());
+            let _ = released.await;
+            drop(conn);
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        drop(first);
+        let got = ingest.await.unwrap();
+        // The thief has the connection: the run ended before it was free
+        // again, or never needed it.
+        taken.await.unwrap();
+        let got = got.expect("a committed run is not an error");
+        assert!(matches!(got.outcome, Outcome::Accepted));
+        let head = got.head.expect("the head the transaction wrote");
+        assert_eq!(head.head_seq, 3);
+        release.send(()).unwrap();
+        thief.await.unwrap();
+        assert_eq!(rows_for(&pool, &xid).await, (1, 1, 3));
+    }
+
+    /// Recheck C1, the other side of the boundary: when the commit itself
+    /// is refused by the database, the error reaches the caller and
+    /// nothing is stored, not even the enrollment.
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn a_chain_run_whose_commit_fails_stores_nothing(pool: PgPool) {
+        let store = NativeAuthority::new(pool.clone());
+        let (run, xid) = run_of_three(&[177u8; 32]);
+        let view: Vec<(&[u8], &[RawSig])> =
+            run.iter().map(|(b, s)| (b.as_slice(), s.as_slice())).collect();
+        sqlx::raw_sql(
+            "CREATE FUNCTION test_fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'injected at commit'; END; $$;
+             CREATE CONSTRAINT TRIGGER test_fail_commit AFTER INSERT ON native_authority_records
+                 DEFERRABLE INITIALLY DEFERRED
+                 FOR EACH ROW EXECUTE FUNCTION test_fail_commit();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(store.ingest_chain_run(&xid, &view, true).await.is_err());
+        assert_eq!(rows_for(&pool, &xid).await, (0, 0, 0));
+        assert_eq!(store.authority_mode(&xid).await.unwrap(), None);
+        sqlx::raw_sql("DROP TRIGGER test_fail_commit ON native_authority_records")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let got = store.ingest_chain_run(&xid, &view, true).await.unwrap();
+        assert!(matches!(got.outcome, Outcome::Accepted));
+        assert_eq!(got.head.unwrap().head_seq, 3);
+        assert_eq!(rows_for(&pool, &xid).await, (1, 1, 3));
+    }
+
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     async fn a_served_marker_belongs_to_its_base(pool: PgPool) {
         let store = NativeAuthority::new(pool.clone());
@@ -3598,11 +3684,11 @@ mod tests {
             "0015_native_authority_superseded_conflict.sql",
             // Foreign keys to the enrollment table only.
             "0019_native_history_documents.sql",
-            "0020_native_history_served.sql",
-            // Tests only: counts rows to show a refused request stored
-            // nothing, and puts a failing trigger on the record table.
-            "native_history_tests.rs",
         ];
+        // One file by its exact path, tests only: it counts rows to show
+        // a refused request stored nothing, and puts a failing trigger
+        // on the record table.
+        let allowed_paths = ["crates/identikey-server/src/native_history_tests.rs"];
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap() {
@@ -3622,7 +3708,10 @@ mod tests {
                 }
                 let text = std::fs::read_to_string(&path).unwrap_or_default();
                 if needles.iter().any(|n| text.contains(n)) {
-                    assert!(allowed.contains(&name), "{}", path.display());
+                    let exact = allowed_paths
+                        .iter()
+                        .any(|p| path.canonicalize().ok() == crate_dir.join("../..").join(p).canonicalize().ok());
+                    assert!(allowed.contains(&name) || exact, "{}", path.display());
                 }
             }
         }
