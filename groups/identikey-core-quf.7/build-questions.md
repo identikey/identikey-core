@@ -360,15 +360,23 @@ S20. **Reader vector `held-against-agreed` (closed).** As first
     vector's result for all 14 reader cases with no special handling.
     It is the first reader to run them.
 
-S21. **"The host named earlier" has no order.** `resolution_methods` in
-    a bc-xid document is a set, and its dCBOR encoding orders the
-    assertions by digest, not by how they were typed. Where the design
-    needs an order of declared hosts (which chain supports a shape A
-    set, the order of receipts) the client sorts the declared URIs as
-    text. With that rule every shape A reader vector comes out as
-    written. The document bytes the client builds from a host list
-    equal `identity.document` and `identity.moved_document` in the
-    vectors, in any typed order.
+S21. **"The host named earlier" has no order (amended, accepted by the
+    conductor after the stage 2 review).** `resolution_methods` in a
+    bc-xid document is a set, and its dCBOR encoding orders the
+    assertions by digest, not by how they were typed. The standard now
+    states the rule (protocol `7192ae7`, section 10, shape A): X is the
+    reply of the host whose declared URI, in its compared form, sorts
+    first as bytes. The client first sorted the URIs as written. It now
+    sorts the replies by the compared form, as bytes
+    (`Resolver::replies`). Test
+    `shape_a_is_supported_by_the_host_whose_compared_uri_sorts_first`
+    uses a document whose written order (`https://HOST-B…:443/` before
+    `https://host-a…`) is the reverse of the compared order, with the
+    branches swapped between the two hosts, and the supporting chain is
+    host a's both times. The document bytes the client builds from a
+    host list equal `identity.document` and `identity.moved_document`
+    in the vectors, in any typed order. No objection to the compared
+    form: it is the form every other comparison in the standard uses.
 
 S22. **A read does not move the history while a conflict file exists.**
     The design says the file blocks signing, login and approval and
@@ -414,11 +422,61 @@ S27. **Host changes are a command of their own.** The task names setup,
     `native_change_hosts` (passphrase, fresh read, one record, then
     publish). It is on the same allowlist as the others.
 
-S28. **The provider run over HTTP is not in the journey script.**
-    `stale-state`, issuer-sync, `approved` with the OP as a process
-    needs a browser-bound ticket from the live approval routes. It runs
-    in process in the server test
-    `stale_state_then_synced_then_approved`; the client's half runs in
-    the desktop tests `issuer_sync_*` and the three `stale_state`
-    engine tests. The owner's hands-on sign-in is the first run of both
-    halves together.
+S28. **The provider run over HTTP (closed by review item E4a).** The
+    journey script now starts the OP as a fifth process on its own
+    database and an unused port, claiming the loopback issuer as its
+    name, and the desktop test `journey_provider` runs the real
+    approval engine and the real issuer-sync against it while playing
+    the browser over HTTP. See "After the stage 2 review" below for
+    what it found.
+
+## After the stage 2 review (2026-12-10, `reviews/2026-12-10-stage2-build.md`)
+
+S29. **How the safe transport retry fits "one sync and one resend"
+    (E1).** The ticket's sync state is on the session: not tried,
+    attempted, synced. It is written before the sync is sent. After
+    `synced` the engine sends the stored approval again once by
+    itself. If the answer to that resend is lost, is a 5xx, or the
+    provider stays busy, the person's Retry sends the same bytes again.
+    That is a transport retry of the one resend: nothing is signed and
+    no sync is sent. A `stale-state` at any point after the sync was
+    attempted ends the sign-in (`stale-after-sync`) and drops the
+    session.
+
+S30. **Deadlines (E2).** Every request of the history client has one
+    deadline for the whole reply (20 s, standard 9.1), not one for each
+    read. The reader still waits for every declared host, because a
+    third reply can be evidence and evidence is found before votes are
+    counted; it waits no longer than that host's deadline. Issuer-sync
+    is lent the approval's `exp` and the engine's clock: nothing is sent
+    at or after `exp`, each request may take only the time left, and a
+    `Retry-After` that would end at or after `exp` is not waited for.
+    The session lock is held through the sync, so it is held no longer
+    than the approval lives (at most 300 s).
+
+S31. **The conflict gate and the device-key commands (E3).**
+    `device_authenticate` and `challenge_sign` now refuse once a
+    conflict file exists, under the directory lock, before the key is
+    opened. `device_enroll` only reads the public key and is not gated.
+    Setup, genesis and a host change refuse before the passphrase and
+    before any request.
+
+S32. **What the provider run found (E4a).** Against the OP at core
+    `b05d24e` over HTTP, with the real engine: an identity the OP had
+    never seen got `stale-state`, `synced`, and `approved` on the one
+    resend, and the browser's `complete` answered 200; the same head
+    was approved with no sync; an OP brought to the same head between
+    its `stale-state` and the sync answered `synced`; an OP that was
+    ahead, diverged or frozen answered `not-synced` with the same
+    bytes each time, and the wallet's check of its own hosts sent the
+    provider nothing. One signature in every case, the wallet directory
+    byte-equal, no history GET to the provider, and the provider's GET
+    for the XID stayed 404. No fault in the host or the approval server
+    was found. The OP is prepared for the last three cases with the
+    debug command `native-approval load-history`, so the journey needs
+    a debug build while that command exists (review B9).
+
+S33. **Not closed: the screen's own trigger.** After `not-synced` the
+    page calls `native_check`. The journey runs the same check from
+    Rust and asserts what it sends. The Svelte effect that starts it
+    has not been run, because the app bundle is not to be rebuilt.

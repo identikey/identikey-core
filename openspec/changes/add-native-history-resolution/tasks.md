@@ -159,8 +159,17 @@ Stage 2 (desktop; identikey-desktop `main`). Keep current.
 - [x] Journey: 16 ignored tests `journey_*` in `native_resolution.rs`,
       run by `scripts/native-history-journey.sh` against four hosts
       over TLS (26 checks pass).
-- [ ] The provider run over HTTP (`stale-state`, issuer-sync,
-      `approved` with the OP as a process). Not built: question S28.
+- [x] The provider run over HTTP: the OP as a fifth process, desktop
+      test `journey_provider` (behind, same head, ahead, diverged,
+      frozen). Questions S28, S32.
+- [x] Stage 2 review (`reviews/2026-12-10-stage2-build.md`): E1 one
+      sync for a ticket (state on the session); E2 one deadline for a
+      whole reply, issuer-sync bounded by the approval's `exp`; E3 the
+      conflict gate before genesis, setup, host change and both
+      device-key commands; E4 the provider run, the two former-list
+      tests, the gate in a new process. Shape A order by compared URI.
+- [ ] The page's own `native_check` after `not-synced` has not been
+      run in the app (S33).
 - [x] Stage 2 questions S20 to S28 in
       `groups/identikey-core-quf.7/build-questions.md`.
 - [x] Bead note.
