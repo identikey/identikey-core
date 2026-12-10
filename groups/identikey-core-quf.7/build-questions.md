@@ -325,3 +325,81 @@ R6. **Migrations folded.** `0019_native_history_documents.sql` now
     database that ran the old 0019 or 0020 (only throwaway test and
     journey databases did) must be made again. For the desktop lane
     nothing else changes: no route, body or answer depends on it.
+
+## Stage 2 (the desktop client, 2026-12-10)
+
+Each is a place where the client could not be built from the design
+and the standard alone. The reading taken is named. None is worked
+around silently. Entries are numbered S20 to S28 so they do not
+collide with the host's 20 to 22 above.
+
+S20. **Reader vector `held-against-agreed` (closed).** As first
+    written the case gave no replies for the set its agreed head moves
+    to, so by design 7.1 and standard 9.1 step 6 the client ended
+    `unavailable` where the vector expected shape E. Vectors `55ff7c3`
+    gave the case its `then_the_new_set`. The client now gives the
+    vector's result for all 14 reader cases with no special handling.
+    It is the first reader to run them.
+
+S21. **"The host named earlier" has no order.** `resolution_methods` in
+    a bc-xid document is a set, and its dCBOR encoding orders the
+    assertions by digest, not by how they were typed. Where the design
+    needs an order of declared hosts (which chain supports a shape A
+    set, the order of receipts) the client sorts the declared URIs as
+    text. With that rule every shape A reader vector comes out as
+    written. The document bytes the client builds from a host list
+    equal `identity.document` and `identity.moved_document` in the
+    vectors, in any typed order.
+
+S22. **A read does not move the history while a conflict file exists.**
+    The design says the file blocks signing, login and approval and
+    does not say whether a later clean read may still extend the
+    history file. The client does not extend it: the read still runs,
+    still adds any new evidence set, and stores nothing else.
+
+S23. **An unreadable conflict file sends nothing.** `native_publish`
+    with a conflict file it cannot parse returns an error and makes no
+    request, because it cannot tell which records are evidence and
+    which sequence F is. Signing, approval and login are refused as for
+    a readable file.
+
+S24. **Setup when a named host already serves the XID.** A wallet with
+    no history file whose named host answers with a bundle gets
+    `history-exists` and no new genesis (a second genesis would be a
+    fork at sequence 1). The client offers `native_adopt`: it takes the
+    longest verified bundle with a document from the named hosts,
+    checks it against the wallet's own control key behind the
+    passphrase, stores it, and makes nothing current: the identity is
+    a candidate until a publish reads back from every declared host.
+    The design names the case (`adopt_history`) and not the screen
+    flow.
+
+S25. **A history made before stage 2 whose document names fewer than
+    two valid hosts cannot be published or re-pointed.** Changing hosts
+    needs a fresh read (two votes) from the hosts the held document
+    names. Such an identity stays a candidate: usable at the loopback
+    issuer in a development build, never at a real provider. No path
+    around the two votes was built.
+
+S26. **`not-synced` and the app's own check.** After `not-synced` the
+    engine drops the session (the ticket's one sync is spent) and the
+    screen runs one `native_check` against the identity's own hosts, so
+    a conflict or a stale device shows at once. The check sends the
+    hosts only the GETs any reader sends. It is started by the screen,
+    not by the engine, so the approval engine still makes no request
+    outside its pinned issuer.
+
+S27. **Host changes are a command of their own.** The task names setup,
+    publish and check. The former-host rules of design 7.5 can only be
+    reached by a host change, so the client also has
+    `native_change_hosts` (passphrase, fresh read, one record, then
+    publish). It is on the same allowlist as the others.
+
+S28. **The provider run over HTTP is not in the journey script.**
+    `stale-state`, issuer-sync, `approved` with the OP as a process
+    needs a browser-bound ticket from the live approval routes. It runs
+    in process in the server test
+    `stale_state_then_synced_then_approved`; the client's half runs in
+    the desktop tests `issuer_sync_*` and the three `stale_state`
+    engine tests. The owner's hands-on sign-in is the first run of both
+    halves together.

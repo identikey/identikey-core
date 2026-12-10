@@ -124,12 +124,19 @@ Stage 2 (desktop; identikey-desktop `main`). Keep current.
       publication job and receipt, `publish`, `adopt_history` (`3479b68`).
 - [x] `browser_approval.rs`: one sync and one resend after `stale-state`
       (D1 option 1), "syncing" view, three engine tests (`3479b68`).
-- [ ] Tests in `native_resolution.rs`: protocol vectors (`declared_uris`,
-      `order`, `evidence_sets`, `reader`), an in-memory host, the
-      scenarios of design 7.5, 8.6 and section 10.
-- [ ] UI: `src/lib/identity.ts`, `src/routes/+page.svelte` (setup,
-      publish state, check, conflict, former hosts, text after a sync).
-- [ ] Journey: ignored tests `journey_*` in `native_resolution.rs` and
-      the wallet part of `scripts/native-history-journey.sh`.
-- [ ] Stage 2 questions in `groups/identikey-core-quf.7/build-questions.md`.
-- [ ] Bead note (`bd update identikey-core-quf.7 --append-notes`).
+- [x] Tests in `native_resolution.rs`: protocol vectors (`declared_uris`,
+      `order`, `evidence_sets`, all 14 `reader` cases, the document
+      bytes), an in-memory host, the scenarios of design 7.5, 8.6 and
+      section 10, issuer-sync sent and not sent. 78 pass in the crate.
+- [x] UI: `src/lib/identity.ts`, `src/routes/+page.svelte` (setup,
+      adopt, change hosts, publish state, check, conflict, former
+      hosts, the syncing view, text after a sync). Not yet seen in a
+      running app: the bundle was not to be rebuilt.
+- [x] Journey: 16 ignored tests `journey_*` in `native_resolution.rs`,
+      run by `scripts/native-history-journey.sh` against four hosts
+      over TLS (26 checks pass).
+- [ ] The provider run over HTTP (`stale-state`, issuer-sync,
+      `approved` with the OP as a process). Not built: question S28.
+- [x] Stage 2 questions S20 to S28 in
+      `groups/identikey-core-quf.7/build-questions.md`.
+- [x] Bead note.
