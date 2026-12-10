@@ -36,11 +36,19 @@
 # NHJ_TRACE=1         print every request of the wallet runs into wallet.log
 # IDENTIKEY_DESKTOP   the identikey-desktop checkout (default: beside this one)
 #
-# NOT RUN HERE: "Provider behind" over HTTP (the OP as a fifth process,
-# `stale-state`, issuer-sync, `approved`). The same sequence runs in
-# process, against the real approval routes, in the server test
-# `stale_state_then_synced_then_approved`, and the client's half runs in
-# the desktop tests `issuer_sync_*` and `stale_state_*`.
+# THE PROVIDER RUN. The fifth process is the OP itself, on its own new
+# database and an unused port, with the native approval and native history
+# flags set to 1. It claims the loopback issuer (http://127.0.0.1:8070) as
+# its name and does not listen there: nothing here touches that port or
+# the database `identikey-local`. The desktop test `journey_provider` runs
+# the real approval engine and the real issuer-sync against it and plays
+# the browser over HTTP (create, claim, attach, complete): provider behind
+# (`stale-state`, `synced`, approved after one resend), same head, ahead,
+# diverged, frozen. The OP is prepared for the last three with its own
+# debug command `native-approval load-history`.
+#
+# NHJ_PROVIDER=0      skip the provider run
+# NHJ_ONLY=<name>     run only the journey tests whose name contains this
 
 set -euo pipefail
 
@@ -66,7 +74,7 @@ cleanup() {
   if [ "${NHJ_KEEP:-}" = 1 ]; then
     say "kept: $WORK and databases ${RUN}_{a,b,c}"
   else
-    for h in "${HOSTS[@]}"; do dropdb --if-exists "${RUN}_$h" 2>/dev/null || true; done
+    for h in "${HOSTS[@]}" op; do dropdb --if-exists "${RUN}_$h" 2>/dev/null || true; done
     rm -rf "$WORK"
   fi
   exit "$code"
@@ -322,9 +330,37 @@ if [ "${NHJ_WALLET:-1}" = 1 ]; then
   for i in 0 1 2 3; do wait_ready "$i"; done
   ADDRS=""
   for i in 0 1 2 3; do ADDRS="$ADDRS 127.0.0.1:${PORT[$i]}"; done
+  SKIP=""
+  OP_ENV=()
+  if [ "${NHJ_PROVIDER:-1}" = 1 ]; then
+    OP_PORT="$(free_port)"
+    createdb "${RUN}_op"
+    mkdir -p "$WORK/op"
+    # The provider's sync and ticket allowances are for one source an
+    # hour; five sign-ins from one address need more than the default two.
+    env -i PATH="$PATH" DATABASE_URL="$PG/${RUN}_op" IDENTIKEY_BIND="127.0.0.1:$OP_PORT" \
+      IDENTIKEY_ISSUER=http://127.0.0.1:8070 IDENTIKEY_DATA_DIR="$WORK/op" \
+      IDENTIKEY_NATIVE_APPROVAL=1 IDENTIKEY_NATIVE_HISTORY=1 \
+      IDENTIKEY_NATIVE_HISTORY_LIMITS="seeds_per_hour=3600,seeds_burst=100" \
+      WEBAUTHN_RP_ID=localhost WEBAUTHN_EXPECTED_ORIGIN=http://127.0.0.1:8070 \
+      "IDENTIKEY_MANAGED_WRAP_KEY=$(openssl rand -hex 32)" \
+      "$BIN" >>"$WORK/op.log" 2>&1 &
+    PIDS[4]=$!
+    for _ in $(seq 1 300); do
+      curl -fsS "http://127.0.0.1:$OP_PORT/health" >/dev/null 2>&1 && break
+      kill -0 "${PIDS[4]}" 2>/dev/null || { LC_ALL=C tail -n 30 "$WORK/op.log"; fail "the provider exited"; }
+      sleep 0.2
+    done
+    curl -fsS "http://127.0.0.1:$OP_PORT/health" >/dev/null || fail "the provider did not come up"
+    OP_ENV=(NHJ_OP="127.0.0.1:$OP_PORT" NHJ_OP_BIN="$BIN" NHJ_OP_DB="$PG/${RUN}_op")
+    say "the provider is up on 127.0.0.1:$OP_PORT as issuer http://127.0.0.1:8070, on its own database"
+  else
+    SKIP="--skip journey_provider"
+  fi
   say "running the desktop client's journey tests against four hosts"
-  (cd "$DESKTOP/src-tauri" && NHJ_BASES="${BASES[*]}" NHJ_ADDRS="$ADDRS" NHJ_CA="$WORK/ca.pem" \
-    cargo test --lib journey_ -- --ignored --test-threads=1 ${NHJ_TRACE:+--nocapture}) >"$WORK/wallet.log" 2>&1 || {
+  # shellcheck disable=SC2086
+  (cd "$DESKTOP/src-tauri" && env NHJ_BASES="${BASES[*]}" NHJ_ADDRS="$ADDRS" NHJ_CA="$WORK/ca.pem" ${OP_ENV[@]+"${OP_ENV[@]}"} \
+    cargo test --lib "${NHJ_ONLY:-journey_}" -- $SKIP --ignored --test-threads=1 ${NHJ_TRACE:+--nocapture}) >"$WORK/wallet.log" 2>&1 || {
     LC_ALL=C tail -n 60 "$WORK/wallet.log"
     fail "the wallet runs"
   }
@@ -343,4 +379,4 @@ fi
 say
 say "$PASSED checks passed."
 [ "${NHJ_WALLET:-1}" = 1 ] || say "The wallet runs were skipped (NHJ_WALLET=0)."
-say "Not run over HTTP: the provider run (stale-state, issuer-sync, approved). See the head of this script."
+[ "${NHJ_WALLET:-1}" = 1 ] && [ "${NHJ_PROVIDER:-1}" = 1 ] || say "The provider run was skipped."
