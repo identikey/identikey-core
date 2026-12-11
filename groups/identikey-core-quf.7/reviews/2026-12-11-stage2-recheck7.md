@@ -1,0 +1,38 @@
+ACCEPT
+
+Eighth review of identikey-core-quf.7 stage 2: narrow recheck of L1 and L2 in `2026-12-11-stage2-recheck6.md`, against desktop `a37c00e` and core `eca32ce`. Reviewed `43b4c3a..a37c00e` for wallet and browser approval, and traced their production callers through lib.rs, identity.rs and native_resolution.rs. The current desktop Rust tree is identical to a37c00e. Emoji changes, including the later 5ada9a9, are outside this review.
+
+Findings: no new blocking or actionable non-blocking finding. No M-numbered defect is raised. L1 and L2 are resolved under the supplied conductor rulings, including their admission-point semantics and the recorded exceptions.
+
+L2 recheck: wallet.rs:312 and :350 capture the transition in the first executable statement of wallet_create and wallet_unlock. The tuple first clones an Arc, then reads the epoch; there is no preceding await, offload, path lookup, passphrase work or validation. Both workers carry that number into open_from (wallet.rs:123). A number that already moved refuses before invoking work. Publication compares and advances the number and installs the value under the same mutex; a lock during work prevents publication. A lock after work admission can still overtake creation's write, as already recorded in S60. No separate admission flag or deferred publication was reintroduced.
+
+L1 recheck:
+
+- Session.wallet is the transition admitted by end_current, carried through begin_as and installed at browser_approval.rs:1056. The post-mint check at :1027 rejects a closed or changed door, denies the ticket subject to its deadline, and opens no browser. Page, order and lifecycle checks still precede mint admission.
+- approve_in asks that transition at entry (:1237), after head and before invoking open_signer (:1278), and after key opening before asking for a signature (:1299). The production approval command supplies open_enrolled_signer only through this guarded callback. unsigned_view opens no key and sends no request; its recorded S64c limitation is unchanged. A signature already being produced can finish, but its post must pass admission again.
+- session_call (:1455) carries Some(session.wallet) for approval posts and every resend, poll and post-approval status GET. Its admission closure checks the door alongside the optional expiry check. LazyHttp waits for its transport mutex and constructs the client before forwarding that closure (:2703); ReqwestIssuer builds the request before invoking it (:636), immediately ahead of send. There is no intervening application-level directory, key, transport-lock or retry wait after that admission. This is admission ordering, not a claim that socket bytes already admitted can be recalled.
+- A refused request removes the session through refuse_in and attempts denial. Denials pass no wallet number. A successful approval response received after lock keeps its recorded treatment; its subsequent status request is refused and the accepted result is reported.
+- The sync's live and admit closures ask the same transition (:1713–1715), and the engine checks it again after the sync returns (:1746). Lent restores the secret and clears syncing before that refusal, so the refusal can send the denial. If the session was removed, the returning sync instead owns the denial. native_resolution::issuer_sync sends only through send_admitted (:1095); WebClient asks admission after request construction (:401). Its directory reads and retry waits precede admission. No operational key is opened by issuer_sync. The already-admitted sync qualification in S64d remains unchanged.
+
+Test assessment:
+
+- The new signing test asserts directory-read, key-open and signature counts separately for lock before entry, during head, during key opening, after signature production and after lock/unlock. Every case checks the complete request log, denial and session removal. The signed case intentionally expects one signature and zero approval posts; its broad test name does not mean an in-progress signature is interrupted.
+- The request test checks locked resend and poll, sync live/admit refusal, no resend after sync, accepted-before-lock status handling, and a mint returning after lock. These assert behavior and request counts, not just view text.
+- The queued-operation test asserts that open_from does not invoke work, publishes nothing, refuses begin, and permits a genuinely newer unlock. The wallet test exercises unlock_from against a temporary real wallet, including the wrong-passphrase case. Neither invokes Tauri command glue or real creation; S64a is accurately recorded and the command ordering was checked directly above.
+- K1's earlier tests retain their meaning: a lock between work and publication prevents publication, and delayed lock_down cannot close a newer unlock. open_with delegates to open_from; the shared publication mutex is unchanged. The post-sync budget test now checks both approval budgets in order, instead of accidentally selecting the first approval after it became admission-controlled.
+
+Non-blocking observations and limits:
+
+- Zero is not a bypass: open_in requires both Some(identity) and equality. Production starts with Door::default (locked); BrowserApproval::new replaces the engine's initially opened unit-valued door with the shared application Arc before exposure (lib.rs:12–20). Reopening changes the number and cannot revive an old session.
+- The u64 counter uses ordinary addition (wallet.rs:83, :95): overflow would wrap in a normal release build or panic with overflow checks. It would require 2^64 transitions in one process to reuse a number; no feasible session-lifetime bypass or external setter was found. This is a theoretical hardening limit, not a blocker.
+- The new tests do not independently prove a wallet lock while waiting for LazyHttp; that boundary is supported by the production call order plus the existing transport-admission tests. S64e's redundant return check remains source-verified rather than independently distinguished by a test.
+- S45, S51, S56, S58, S60, S64a–e, Linux opener limitations and Chromium history retention are unchanged and are not re-raised. This is not a new Linux or signed-app runtime certification.
+
+Owner hand-check list for the first isolated real run:
+
+- Delay unlock and create before their workers run; complete lock, then release them. Confirm locked status, refused begin and successful genuinely newer unlock.
+- Lock while approval waits for the directory, key opening and signature completion; also unlock again before releasing the old action. Confirm no new key-open admission after a winning lock and no old-session approval dispatch, using backend counters rather than disabled controls alone.
+- Hold the issuer transport, lock, then release a queued resend or poll; confirm denial only. Hold issuer-sync across lock and confirm no retry/resend. Preserve accepted-before-lock response treatment.
+- Return a mint after lock; confirm no installed session or browser opening and a denial attempt. Retain the retired-page/reset checks and the existing Linux redirect-file and real-enclave hand checks.
+
+Validation: cargo test --lib in identikey-desktop/src-tauri passed: 127 passed, 0 failed, 19 ignored, in 138.92 s on macOS. The ignored tests include the real-host/provider journeys; those were not run. The only compiler warning was the unused non-Linux Session.page field. No mutation checks. No source changes, app bundle build/launch/signing, installed app-data access, database access, or port 8070 contact. No stash, reset, checkout or clean. Desktop git diff --stat is empty. Only this review file is to be committed in core.
