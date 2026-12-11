@@ -44,8 +44,15 @@ jobs:
       PGUSER: postgres
       RELEASE_TAG: ${{ github.ref_name }}
       BUILD_TARGET: ${{ matrix.target }}
+      IDENTIKEY_PROTOCOL: ${{ github.workspace }}/.protocol-fixtures
     steps:
       - uses: actions/checkout@v5
+      - name: Protocol fixtures at the accepted history revision
+        uses: actions/checkout@v5
+        with:
+          repository: identikey/identikey-protocol
+          ref: 7192ae7ba209b8684aecf9fc8af55ae5609b715f
+          path: .protocol-fixtures
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build dependencies
