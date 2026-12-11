@@ -815,9 +815,14 @@ S56. **A view's number is read under the hold that made it.** Each
 
 S57. **Open: what the lock waits for.** `wallet_lock` returns after the
     denial of the pending sign-in, which can take 15 s when the issuer
-    is slow, and behind an approval post under S51. The engine is
-    closed and the wallet state cleared before that wait, so nothing
-    can be started or signed during it; only the locked screen is late.
+    is slow, and behind an approval post under S51. The door is shut
+    before that wait. Corrected after review L1 (see S61): shutting the
+    door stopped only new sign-ins; a sign-in already admitted could
+    still sign and post during the wait. Now no key is opened and no
+    request of that sign-in but its denial is dispatched once the door
+    is shut. What can still exist is a signature that was being made
+    when the lock won; it is dropped, not sent. Only the locked screen
+    is late.
     Whether the lock should return at once and leave the denial to
     finish behind it is open.
 
@@ -856,3 +861,52 @@ S60. **Open, small: two unlocks at once.** Each successful unlock
     lock has written the wallet file and is told the wallet is locked;
     the next unlock opens it.
 
+## After the sixth stage 2 recheck (2026-12-11, `reviews/2026-12-11-stage2-recheck6.md`)
+
+S61. **A sign-in belongs to the wallet transition that admitted it
+    (L1; conductor's ruling).** The session keeps the door's number
+    from its begin. A later unlock has a different number and does not
+    revive it. Approve asks the door for that number at entry, again
+    after the wait for the wallet directory (`head()`), and again after
+    the key is opened, before the signature is asked. Every request of
+    the session (approval post and resend, poll, the status request
+    after an approval, the sync's requests) asks once more at the
+    transport's admission point in `session_call`, beside the `exp`
+    check, after the wait for the transport. So once `Door::lock()` has
+    returned, no key open starts and no such request is dispatched,
+    whether or not `lock_down` has run. The door's guard is held for
+    none of this; lock stays immediate. A begin whose ticket came back
+    after the door shut installs nothing and denies the ticket.
+    A refused action ends the session and sends the denial; the denial
+    does not ask the door. An approval dispatched before the lock keeps
+    its answer (S51): a 200 is reported as accepted, with the sentence
+    that the app did not ask whether the browser finished it.
+
+S62. **Polls and status requests after the lock.** Not sent: it is the
+    same admission check, given the session's number (one argument per
+    call). A poll that finds the door shut ends the session and sends
+    the denial, as `lock_down` would have.
+
+S63. **Unlock and create read the number when the command arrives (L2;
+    conductor's ruling; corrects S59).** S59 read it inside the worker,
+    so a command queued before a lock and run after it took the new
+    number and reopened the wallet. `wallet_unlock` and `wallet_create`
+    now read it as their first line, before the offload, and the worker
+    is `Door::open_from(number, work)`: if the number has moved the
+    work is not run (no passphrase check, no file written) and the
+    answer is "locked meanwhile"; otherwise the result is published
+    only if the number is still the same.
+
+S64. **Open, small.** (a) The first line of the two commands is Tauri
+    glue; the tests drive `open_from` and the unlock's worker function
+    with a number read before the lock, not the commands themselves.
+    (b) A second successful unlock while a sign-in is up (S60) gives the
+    door a new number, so that sign-in is ended at its next request;
+    the page does not offer unlock while unlocked. (c) Showing a review
+    without signing (`unsigned_view`) does not ask the door; it opens no
+    key and sends nothing but what a poll sends, which does ask.
+    (d) A request the sync had already been admitted for when the door
+    shut is not recalled. (e) The check after the sync returns
+    is not told apart by a test from the resend's own admission check
+    behind it: with it removed the resend is refused at admission and
+    the outcome is the same.

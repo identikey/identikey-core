@@ -196,6 +196,11 @@ Stage 2 (desktop; identikey-desktop `main`). Keep current.
       wallet's state and the engine's admission are one door, published
       in one step. Questions S59 and S60. K2 and K3 (redirect page
       cleanup) are with the Linux agent.
+- [x] Sixth recheck (`reviews/2026-12-11-stage2-recheck6.md`): L1 a
+      sign-in is bound to the wallet transition that admitted it and
+      asks the door before every key open and at every request's
+      admission; L2 unlock and create read the door's number when the
+      command arrives. Questions S61 to S64; S57 corrected.
 - [ ] The page's own `native_check` after `not-synced`, and the new
       Cancel on the syncing view, have not been run in the app (S33).
 - [x] Stage 2 questions S20 to S28 in
