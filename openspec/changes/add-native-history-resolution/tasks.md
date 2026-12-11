@@ -186,6 +186,12 @@ Stage 2 (desktop; identikey-desktop `main`). Keep current.
       that was invalidated installs nothing and opens no browser;
       view stamping, page guards, settlement guard. Questions S47 to
       S52. Open points S45 and S51.
+- [x] Fourth recheck (`reviews/2026-12-10-stage2-recheck4.md`): J1
+      every request after a sync is admitted at the transport and none
+      goes at or after `exp`; J2 the wallet's lock closes the engine;
+      J3 the engine numbers page loads and refuses a retired one.
+      Questions S53 to S58. Open points S45, S51, S57, S58. J4 and J5
+      (Linux opener) are with the Linux agent.
 - [ ] The page's own `native_check` after `not-synced`, and the new
       Cancel on the syncing view, have not been run in the app (S33).
 - [x] Stage 2 questions S20 to S28 in

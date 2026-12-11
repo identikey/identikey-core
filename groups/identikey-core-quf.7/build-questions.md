@@ -756,3 +756,74 @@ S52. **The page, after its first run.** The Linux sign-in journey ran
     the card, and the issuer menu is disabled while a sign-in is not
     idle. The page changes in S49 and S50 are type-checked only; they
     have not been run in the app.
+
+## After the fourth stage 2 recheck (2026-12-10, `reviews/2026-12-10-stage2-recheck4.md`)
+
+S53. **Every request after a sync (J1; conductor's ruling).** Ruling:
+    after a sync has been tried, nothing is dispatched at or after
+    `exp`, resends, status GETs and polls included. The session keeps
+    the approval's `exp` from the moment its sync is tried
+    (`Session::not_after`), whatever happens to `shown`. Every request
+    made for a session (status GET, approval post, denial) goes through
+    one function, `session_call`, which asks the transport's admission
+    point as `send_deny` did (S47): the clock is read after any wait
+    for the transport's lock and after the request is built, and the
+    budget is what is left then. The only request outside it is the
+    mint, which has no session. A late answer to a request dispatched
+    before `exp` is taken for what it says and starts no further
+    request: a 200 to the resend seals the session as approved and the
+    status GET that used to follow is not sent. What the person is told
+    at `exp`: if the server accepted the approval, that, and that the
+    app did not ask whether the browser finished; if an approval was
+    sent after the sync and no answer said whether it was accepted,
+    that the outcome is not known; otherwise that the sign-in expired.
+    A sign-in with no sync behind it is unchanged.
+
+S54. **The wallet's lock ends the sign-in (J2).** `wallet_lock` closes
+    the approval engine before anything that can wait, then ends the
+    sign-in there is and invalidates every begin that has not installed
+    its session. A begin is refused while the engine is closed, under
+    the session lock, whatever the page sent. The engine starts closed
+    and is opened by a successful unlock or creation. In the page,
+    `lock()` enters a locking state before its first wait; the sign-in
+    button and every approval action are off until the locked screen is
+    shown. The page is not the guard. The engine side has a test; the
+    page side is type-checked only.
+
+S55. **Which page may begin (J3).** The single `(page, order)` floor is
+    gone. The engine numbers page loads itself (`browser_approval_page`,
+    asked on mount); asking retires every earlier load and ends its
+    sign-in. A begin from a load that is not the current one is refused
+    before it mints, so there is nothing to retain or evict for old
+    pages. Within the current load the order still refuses a begin sent
+    before a reset. The begin command also reads the engine's count of
+    endings as its first step, before the wait for the wallet
+    directory, and the begin is refused if the count has moved when it
+    reaches the engine. `page` and `order` are required arguments of
+    the begin and reset commands, so a partial pair cannot be sent; the
+    unordered begin exists only in test builds. A reset from a retired
+    page still ends the sign-in and records nothing. These are ordering
+    guards for the app's own page, not an authorization boundary.
+
+S56. **A view's number is read under the hold that made it.** Each
+    engine call reads the sign-in's number from the session lock in the
+    same hold that produces its view; `stamped` is gone. Limit of the
+    test, stated: a mutation that reads the number in a separate,
+    earlier hold was not caught by the contended test (the window
+    between two holds is too short to hit by scheduling), so this rests
+    on the code having one hold, plus direct assertions for each call.
+
+S57. **Open: what the lock waits for.** `wallet_lock` returns after the
+    denial of the pending sign-in, which can take 15 s when the issuer
+    is slow, and behind an approval post under S51. The engine is
+    closed and the wallet state cleared before that wait, so nothing
+    can be started or signed during it; only the locked screen is late.
+    Whether the lock should return at once and leave the denial to
+    finish behind it is open.
+
+S58. **Open: a page load ends the sign-in.** Asking for a page number
+    ends the current sign-in (the server is told it is denied). A
+    reload of the page during a sign-in therefore cancels it. Taken as
+    the reading that reveals less; whether a reloaded page should pick
+    the sign-in up again is open.
+
