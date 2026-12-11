@@ -827,3 +827,32 @@ S58. **Open: a page load ends the sign-in.** Asking for a page number
     the reading that reveals less; whether a reloaded page should pick
     the sign-in up again is open.
 
+## After the fifth stage 2 recheck (2026-12-11, `reviews/2026-12-11-stage2-recheck5.md`)
+
+S59. **The wallet's state and the engine's admission are one fact (K1;
+    conductor's ruling; corrects S54).** S54 kept two things, the
+    wallet's state and an engine flag, and wrote them in separate
+    steps. They are now one object, `wallet::Door`: whether the wallet
+    is unlocked, with what identity, and the number of its last
+    transition, under one guard. The wallet commands and the approval
+    engine hold the same door; the engine has no flag of its own.
+    `wallet_lock` advances the number and clears the state in one step,
+    before anything that can wait. `wallet_unlock` and `wallet_create`
+    are both `Door::open_with`: the number is read first, the work is
+    done, and the result is published only if the number has not moved.
+    An unlock or creation that a lock overtook publishes nothing and
+    returns an error saying the wallet is locked and to unlock again.
+    The lock's later work (`lock_down`: end the sign-in, invalidate
+    outstanding begins, tell the server) changes nothing about
+    admission, so a late one cannot shut out a newer unlock; it runs
+    outside the guard. The begin command reads the door's number as its
+    first step, and the begin is refused under the session lock unless
+    the wallet is unlocked and the number is the same.
+
+S60. **Open, small: two unlocks at once.** Each successful unlock
+    advances the number, so of two unlocks that finish together the
+    second is told the wallet was locked meanwhile although it is
+    unlocked. The page sends one at a time. A creation overtaken by a
+    lock has written the wallet file and is told the wallet is locked;
+    the next unlock opens it.
+

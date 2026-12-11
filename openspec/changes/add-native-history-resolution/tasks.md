@@ -192,6 +192,10 @@ Stage 2 (desktop; identikey-desktop `main`). Keep current.
       J3 the engine numbers page loads and refuses a retired one.
       Questions S53 to S58. Open points S45, S51, S57, S58. J4 and J5
       (Linux opener) are with the Linux agent.
+- [x] Fifth recheck (`reviews/2026-12-11-stage2-recheck5.md`): K1 the
+      wallet's state and the engine's admission are one door, published
+      in one step. Questions S59 and S60. K2 and K3 (redirect page
+      cleanup) are with the Linux agent.
 - [ ] The page's own `native_check` after `not-synced`, and the new
       Cancel on the syncing view, have not been run in the app (S33).
 - [x] Stage 2 questions S20 to S28 in
