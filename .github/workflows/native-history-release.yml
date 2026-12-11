@@ -1,0 +1,107 @@
+name: Native history partner release
+
+on:
+  push:
+    tags: ['native-history-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-history-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SQLX_OFFLINE: 'true'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: history_package_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://postgres@localhost:5432/history_package_test
+      PGUSER: postgres
+      RELEASE_TAG: ${{ github.ref_name }}
+      BUILD_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+      - name: Existing native history tests
+        run: cargo test --locked -p identikey-server native_history
+      - name: Build release binary
+        run: cargo build --locked --release -p identikey-server
+      - name: Package and verify
+        shell: bash
+        run: |
+          version=${RELEASE_TAG#native-history-v}
+          bash scripts/package-native-history.sh "$version" "$BUILD_TARGET" target/release/identikey-server
+          cd dist
+          sha256sum --check ./*.sha256
+      - name: Exercise the extracted binary over HTTPS
+        shell: bash
+        run: bash scripts/smoke-native-history-package.sh dist/*.tar.gz
+      - name: Validate systemd service
+        run: |
+          sudo useradd --system --user-group --no-create-home identikey-history
+          sudo install -D -m 0755 target/release/identikey-server /usr/local/lib/identikey-history/identikey-server
+          systemd-analyze verify packaging/native-history/identikey-history.service
+      - uses: actions/upload-artifact@v4
+        with:
+          name: history-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: history-*
+          merge-multiple: true
+          path: dist
+      - name: Verify complete asset set
+        shell: bash
+        run: |
+          version=${RELEASE_TAG#native-history-v}
+          cd dist
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            sha256sum --check "identikey-history-${version}-${target}.tar.gz.sha256"
+          done
+          cat ./*.sha256 > SHA256SUMS
+      - name: Create draft partner preview
+        shell: bash
+        run: |
+          gh release create "$RELEASE_TAG" dist/* --verify-tag --draft --prerelease --latest=false \
+            --title "IdentiKey history host ${RELEASE_TAG#native-history-v}" \
+            --notes-file packaging/native-history/RELEASE-NOTES.md

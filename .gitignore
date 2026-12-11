@@ -9,6 +9,7 @@ node_modules
 # live database (ADR-006, identikey-core-xg2).
 
 # Output
+/dist/
 .output
 .vercel
 .netlify

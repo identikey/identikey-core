@@ -1,0 +1,30 @@
+[Unit]
+Description=IdentiKey public signed identity history host
+Documentation=https://github.com/identikey/identikey-core/blob/main/crates/identikey-server/docs/native-history-host.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=identikey-history
+Group=identikey-history
+EnvironmentFile=/etc/identikey-history/host.env
+ExecStart=/usr/local/lib/identikey-history/identikey-server native-history serve --bind 0.0.0.0:443 --tls-cert /etc/identikey-history/tls/fullchain.pem --tls-key /etc/identikey-history/tls/key.pem
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

@@ -5,6 +5,17 @@ identities that named it. The wire is
 `identikey-protocol/docs/standards/identikey-native-history-service-v1.md`.
 The code is `crates/identikey-server/src/native_history.rs`.
 
+## Downloads
+
+Versioned partner-preview packages are distributed through
+[GitHub Releases](https://github.com/identikey/identikey-core/releases).
+Each Linux x86-64 or ARM64 archive includes the server, a systemd unit, example
+configuration, this guide, installation instructions, licenses, and build
+metadata. Download its matching SHA-256 file and verify it before installing.
+See [installation instructions](../../../packaging/native-history/INSTALL.md).
+Draft releases are not public downloads; if no preview is listed, no package
+has been published yet.
+
 A host is a copy of public signed bytes. It signs nothing and decides
 nothing. A wallet trusts a head only when two hosts it declared return
 it, so a host is useful only if it is run apart from the other hosts an
