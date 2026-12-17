@@ -1,0 +1,31 @@
+{
+  "node_id": "identikey-core-zlf.5",
+  "change_id": "add-passkey-provider-diagnostics",
+  "capability": "passkeys",
+  "role": "worker",
+  "surface": "skill-host",
+  "goal": "A previous attempt stalled after editing the page scripts and hosted-auth.test.mjs. Finish that work. Do not revert it. Prior node identikey-core-zlf.3 closed: passkey counter policy landed and was folded (162ef3f, living spec 9b12c75). Do not edit ceremonies, the counter column, or openspec/specs. Implement openspec change add-passkey-provider-diagnostics. The contract is accepted. Do not edit the proposal, the delta, or the reviews. Check the open boxes in openspec/changes/add-passkey-provider-diagnostics/tasks.md when the behavior exists.\n\nLogin, signup, and device approval already share showFailure in pages-common.js. Keep distinct visible status for an unavailable WebAuthn API or non-secure context, an unfinished prompt, an unregistered passkey, an expired ceremony, and a network or server failure. NotAllowedError and AbortError say the prompt was not completed. They do not say the account is missing, that the person cancelled, or that a provider is not installed.\n\nAdd a copy control. The copied report stage is one of support, prepare, prompt, finish, or deny. prepare is a failed POST /signup, registration begin, login options renewal, or device assert begin before the browser prompt. deny is a failed POST /device/deny. Do not label those prompt or finish. The report includes secure-context, whether PublicKeyCredential and navigator.credentials exist, the error name, and a string server error code and HTTP status when the server returned one. Omit cookies, authorization codes, PKCE verifiers, challenges, credential ids, raw payloads, recovery tokens, and email. Do not send the report. A failed clipboard write leaves the status and says the copy did not happen.\n\nDo not call isUserVerifyingPlatformAuthenticatorAvailable. Do not treat AAGUID as an allowlist. Do not insert, list, or revoke credentials.\n\nTests live in web/scripts/hosted-auth.test.mjs. Cover the five statuses, the ambiguous-prompt wording, a copy payload that has the error name and omits a credential id, a prepare failure on login, signup, and device approval that does not open the prompt, and a failed device denial whose stage is deny.",
+  "acceptance": {
+    "command": "cd web && node --test scripts/hosted-auth.test.mjs"
+  },
+  "assignee": {
+    "id": "sonnet-known",
+    "harness": "claude",
+    "interface": "claude-sonnet-5-5",
+    "effort": "low",
+    "family": "sonnet"
+  },
+  "constraints": {
+    "permission": "write",
+    "do_not": ["push"],
+    "paths": [
+      "crates/identikey-server/src/pages-common.js",
+      "crates/identikey-server/src/pages-login.js",
+      "crates/identikey-server/src/pages-signup.js",
+      "crates/identikey-server/src/pages-device.js",
+      "crates/identikey-server/src/pages.rs",
+      "web/scripts/hosted-auth.test.mjs",
+      "openspec/changes/add-passkey-provider-diagnostics/tasks.md"
+    ]
+  }
+}

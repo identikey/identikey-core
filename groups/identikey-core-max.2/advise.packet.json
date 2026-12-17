@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-add-a1-account-recovery-advise",
+  "node_id": "identikey-core-max.2",
+  "capability": "account-recovery",
+  "change_id": "add-a1-account-recovery",
+  "role": "reader",
+  "requester": {
+    "id": "agt-grok",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok",
+    "family": "grok",
+    "signing": { "mode": "stand-in", "stand_in_id": "agt-grok" }
+  },
+  "assignee": {
+    "id": "astra-arch-review",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6-astra",
+    "family": "astra",
+    "effort": "high",
+    "signing": { "mode": "stand-in", "stand_in_id": "astra-arch-review" }
+  },
+  "goal": "Architecture review of add-a1-account-recovery (identikey-core-max.2) in /home/dorje/work/IdentiKey/identikey-core. Write openspec/changes/add-a1-account-recovery/reviews/2026-11-02-advise.md. First lines after the title MUST be > **ADVISE:** accept OR > **ADVISE:** send-back, then > **READER:** astra-arch-review, then > **SPAWN:** the parent directory of your prompt file. Verdict is accept or send-back only. Do not implement. Do not fold. Do not flip the banner. BLIND PASS first: read only the Why in openspec/changes/add-a1-account-recovery/proposal.md and the living account-recovery spec at openspec/specs/account-recovery/spec.md. Write a 10-line take. Then open the change delta, design.md, and tasks.md and compare. The hosted email magic link already stores accounts.email and returns a redeem URL. This change is the identikey-recovery library, and email and SMS are both in it by a 2026-10-30 decision. Send-back adds owed checkboxes on tasks.md.",
+  "acceptance": {
+    "kind": "command",
+    "command": "python3 -c \"from pathlib import Path; p=Path('openspec/changes/add-a1-account-recovery/reviews/2026-11-02-advise.md'); t=p.read_text(); assert '> **ADVISE:** accept' in t or '> **ADVISE:** send-back' in t; assert '> **READER:** astra-arch-review' in t; assert '> **SPAWN:**' in t; print('ok')\""
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "openspec/changes/add-a1-account-recovery/reviews/",
+      "openspec/changes/add-a1-account-recovery/tasks.md"
+    ],
+    "do_not": ["deploy", "push", "fold", "implement"]
+  },
+  "rigor": "architecture",
+  "density": "explicit",
+  "surface": "packet-only"
+}

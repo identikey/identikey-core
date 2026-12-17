@@ -1,0 +1,31 @@
+{
+  "node_id": "identikey-core-zlf.3",
+  "change_id": "add-passkey-counter-policy",
+  "capability": "passkeys",
+  "role": "worker",
+  "surface": "packet-only",
+  "goal": "Implement openspec change add-passkey-counter-policy. The contract is accepted. Do not edit the proposal, the delta, or the reviews. Check the open boxes in openspec/changes/add-passkey-counter-policy/tasks.md when the behavior exists.\n\nRule, after the signature verifies: counter 0 is accepted and is not logged, and it does not lower a positive stored counter. A positive counter below the stored value is accepted, logged, and does not replace the stored value. An equal positive counter still fails with the existing error. A higher counter replaces the stored value. Every accepted assertion sets last_used_at to now and leaves sign_counter at GREATEST(stored, presented). One helper covers finish_assert, finish_managed_assert, and the encapsulation verifier.\n\nBefore webauthn-rs checks the assertion, the Passkey it sees has its counter set to 0. Do that in load_passkeys, on the discoverable key, and in the state stored for managed and encapsulation ceremonies. Do not call Passkey::update_credential. Do not rewrite passkey_json.\n\nUpdate the sqlx query and regenerate .sqlx against identikey-core-sqlx, not identikey-core-test. DATABASE_URL must include a Postgres user.\n\nTests: drop, zero, equal reject, and increase on each of the three sites. A drop or a zero leaves the counter and advances last_used_at. A credential whose passkey_json was registered at a positive counter still accepts a lower presented counter, keeps the column, and logs the drop.\n\nOut of scope: Signal APIs, page copy, and webauthn-rs signature checks.",
+  "acceptance": {
+    "command": "cargo test -p identikey-keys -- counter && cargo test -p identikey-server -- counter"
+  },
+  "assignee": {
+    "id": "sol-implement",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "effort": "medium",
+    "family": "sol"
+  },
+  "constraints": {
+    "permission": "write",
+    "do_not": ["push"],
+    "paths": [
+      "crates/identikey-server/src/ceremonies.rs",
+      "crates/identikey-server/src/main.rs",
+      "crates/identikey-keys/src/encapsulation.rs",
+      "crates/identikey-keys/src/store.rs",
+      "crates/identikey-keys/src/lib.rs",
+      ".sqlx",
+      "openspec/changes/add-passkey-counter-policy/tasks.md"
+    ]
+  }
+}

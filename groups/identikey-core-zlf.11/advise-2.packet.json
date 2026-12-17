@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-add-native-device-enrollment-advise-2",
+  "node_id": "identikey-core-zlf.11",
+  "capability": "managed-custody",
+  "change_id": "add-native-device-enrollment",
+  "role": "reader",
+  "requester": {
+    "id": "agt-grok",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok",
+    "family": "grok",
+    "signing": { "mode": "stand-in", "stand_in_id": "agt-grok" }
+  },
+  "assignee": {
+    "id": "astra-arch-review",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6-astra",
+    "family": "astra",
+    "effort": "high",
+    "signing": { "mode": "stand-in", "stand_in_id": "astra-arch-review" }
+  },
+  "goal": "Fresh architecture review of the amended add-native-device-enrollment contract in /home/dorje/work/IdentiKey/identikey-core. You are astra-arch-review returning after reviews/2026-10-31-advise.md. Write openspec/changes/add-native-device-enrollment/reviews/2026-10-31-advise-2.md. First lines after the title MUST be > **ADVISE:** accept OR > **ADVISE:** send-back, then > **READER:** astra-arch-review, then > **SPAWN:** the parent directory of your prompt file. Verdict is accept or send-back only. Do not implement. Do not fold. Do not flip the banner. BLIND PASS first from the Why, the living surviving-access requirement, and Papyrus device_enroll at /home/dorje/work/IdentiKey/Papyrus/src-tauri/src/commands/identity.rs. Write a 10-line take. Then open the delta, design.md, tasks.md, and your previous review. Judge R1 and R2: revoke_device stays unconditional, account-facing removal uses revoke_account_access, and folding this decision does not deliver OP binding or native login and does not treat the row as surviving access until that login exists. Send-back adds owed checkboxes on tasks.md.",
+  "acceptance": {
+    "kind": "command",
+    "command": "python3 -c \"from pathlib import Path; p=Path('openspec/changes/add-native-device-enrollment/reviews/2026-10-31-advise-2.md'); t=p.read_text(); assert '> **ADVISE:** accept' in t or '> **ADVISE:** send-back' in t; assert '> **READER:** astra-arch-review' in t; assert '> **SPAWN:**' in t; print('ok')\""
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "openspec/changes/add-native-device-enrollment/reviews/",
+      "openspec/changes/add-native-device-enrollment/tasks.md"
+    ],
+    "do_not": ["deploy", "push", "fold", "implement"]
+  },
+  "rigor": "architecture",
+  "density": "explicit",
+  "surface": "packet-only"
+}

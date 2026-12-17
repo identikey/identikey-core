@@ -1,0 +1,66 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-add-account-recovery-drill",
+  "node_id": "identikey-core-zlf.10",
+  "capability": "account-recovery",
+  "change_id": "add-account-recovery-drill",
+  "role": "worker",
+  "requester": {
+    "id": "agt-grok",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok",
+    "family": "grok",
+    "signing": { "mode": "stand-in", "stand_in_id": "agt-grok" }
+  },
+  "assignee": {
+    "id": "sol-implement",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "family": "sol",
+    "effort": "medium",
+    "signing": { "mode": "stand-in", "stand_in_id": "sol-implement" }
+  },
+  "goal": "Implement the add-account-recovery-drill journey in /home/dorje/work/IdentiKey/identikey-core as one test named account_recovery_drill. An account with a verified email and one passkey removes that passkey with last-access confirmation, redeems its email magic link, and enrolls an ordinary replacement passkey on the same XID. The recovery session does not sign an identikey-auth Challenge. A fresh assertion of the replacement passkey is accepted for C2 consent on the same terms as a signup passkey. Do not add a second token store, a devices table, a mailer, notifications, or a delay. Check the open task box when the test exists. Edit and stop.",
+  "anchors": [
+    {
+      "symbol": "openspec/changes/add-account-recovery-drill/specs/account-recovery/spec.md",
+      "invariant": "Same XID, ordinary replacement passkey, recovery session does not sign, fresh assertion does"
+    },
+    {
+      "symbol": "crates/identikey-keys/src/store.rs",
+      "invariant": "revoke_account_access(xid, id, confirm_last_access) and redeem_email_magic_link already exist"
+    },
+    {
+      "symbol": "crates/identikey-server/src/email_link.rs",
+      "invariant": "Signed-in begin returns redeem_url. Redeem does not require the account cookie."
+    },
+    {
+      "symbol": "crates/identikey-server/src/managed_challenge.rs",
+      "invariant": "C2 signing is /managed-challenge and requires a fresh passkey assertion, not the account cookie"
+    }
+  ],
+  "acceptance": {
+    "kind": "command",
+    "command": "cargo test -p identikey-server account_recovery_drill -- --test-threads=8"
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "crates/identikey-server/src/main.rs",
+      "crates/identikey-keys/src/store.rs",
+      "openspec/changes/add-account-recovery-drill/tasks.md"
+    ],
+    "do_not": ["deploy", "push", "fold"]
+  },
+  "rigor": "change",
+  "density": "explicit",
+  "surface": "packet-only",
+  "inherited": [
+    "Reuse the existing email-link token store and the existing passkey registration ceremony.",
+    "The account session cookie from before the last passkey is revoked may still call begin and register. That is the hosted session, not a new recovery session.",
+    "Do not edit CLAUDE.md, add-oidc-signing-rotation, add-password-credential, or add-native-device-enrollment.",
+    "sqlx::test needs DATABASE_URL with a user. Do not migrate identikey-core-test."
+  ]
+}

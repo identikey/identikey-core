@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-add-recovery-authority-advise",
+  "node_id": "identikey-core-zlf.2",
+  "capability": "managed-custody",
+  "change_id": "add-recovery-authority",
+  "role": "reader",
+  "requester": {
+    "id": "agt-grok",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok",
+    "family": "grok",
+    "signing": { "mode": "stand-in", "stand_in_id": "agt-grok" }
+  },
+  "assignee": {
+    "id": "astra-arch-review",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6-astra",
+    "family": "astra",
+    "effort": "high",
+    "signing": { "mode": "stand-in", "stand_in_id": "astra-arch-review" }
+  },
+  "goal": "Architecture review of add-recovery-authority (identikey-core-zlf.2) in /home/dorje/work/IdentiKey/identikey-core. Write openspec/changes/add-recovery-authority/reviews/2026-10-31-advise.md. First lines after the title MUST be > **ADVISE:** accept OR > **ADVISE:** send-back, then > **READER:** astra-arch-review, then > **SPAWN:** the parent directory of your prompt file. Verdict is accept or send-back only. Do not write accept-with-nits. Do not implement. Do not fold. Do not flip the banner. BLIND PASS first: read only the Why in openspec/changes/add-recovery-authority/proposal.md, and the living requirements Email is an account channel, The managed Sign key is not a device record, and Surviving access is an account login in openspec/specs/managed-custody/spec.md. Write a 10-line take. After that take, open the change delta, design.md, and tasks.md and compare. Send-back adds owed checkboxes on tasks.md.",
+  "anchors": [
+    {
+      "symbol": "openspec/changes/add-recovery-authority/proposal.md",
+      "invariant": "Why: recovery must restore account access without becoming a way to use the server-held Sign key"
+    },
+    {
+      "symbol": "openspec/specs/managed-custody/spec.md:789",
+      "invariant": "accounts.email is the A1 channel and is not a credentials kind"
+    },
+    {
+      "symbol": "openspec/specs/managed-custody/spec.md:804",
+      "invariant": "A0 and A1 proofs do not decrypt managed_key_blob or mint Elect"
+    }
+  ],
+  "acceptance": {
+    "kind": "command",
+    "command": "python3 -c \"from pathlib import Path; p=Path('openspec/changes/add-recovery-authority/reviews/2026-10-31-advise.md'); t=p.read_text(); assert '> **ADVISE:** accept' in t or '> **ADVISE:** send-back' in t; assert '> **READER:** astra-arch-review' in t; assert '> **SPAWN:**' in t; print('ok')\""
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "openspec/changes/add-recovery-authority/reviews/",
+      "openspec/changes/add-recovery-authority/tasks.md"
+    ],
+    "do_not": ["deploy", "push", "fold", "implement"]
+  },
+  "load_class": "intention-critical",
+  "rigor": "architecture",
+  "density": "explicit",
+  "surface": "packet-only"
+}

@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-add-a1-account-recovery",
+  "node_id": "identikey-core-max.2",
+  "capability": "account-recovery",
+  "change_id": "add-a1-account-recovery",
+  "role": "worker",
+  "requester": {
+    "id": "agt-grok",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok",
+    "family": "grok",
+    "signing": { "mode": "stand-in", "stand_in_id": "agt-grok" }
+  },
+  "assignee": {
+    "id": "sol-implement",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "family": "sol",
+    "effort": "medium",
+    "signing": { "mode": "stand-in", "stand_in_id": "sol-implement" }
+  },
+  "goal": "Implement add-a1-account-recovery in crates/identikey-recovery only. Email and SMS factors issue a challenge id and a secret. The store keeps SHA-256 of the challenge id bytes followed by the secret bytes. Finish is one conditional transition: only a committed consumption returns AccountRecoveryProof. Two matching finishes yield one proof. A store error yields none. SMS dies on the fifth wrong attempt. Email wrong guesses do not kill the factor. The directory binds channel, destination, purpose, and for recover the XID. A mismatched caller XID is refused. accept_recover checks the directory again; if the destination is unbound or rebound, it refuses and consumes the proof, and it still checks the rung is C1 or C2. Acceptance consumes the proof even when the closure errors. A second acceptance does not run the closure. AccountRecoveryProof::granted is not public. restore_access does not authorize managed access from this proof. restore_key refuses it. Secrets come from a cryptographic generator. Six SMS digits are unbiased and may include leading zeros. A challenge-id collision does not overwrite a live factor. identikey-server gains no route. Check the open implement boxes in openspec/changes/add-a1-account-recovery/tasks.md. Edit and stop.",
+  "anchors": [
+    {
+      "symbol": "openspec/changes/add-a1-account-recovery/specs/account-recovery/spec.md",
+      "invariant": "The amended contract after the 2026-11-02 accept"
+    },
+    {
+      "symbol": "crates/identikey-recovery/src/lib.rs",
+      "invariant": "AccountRecoveryProof must not be a public unchecked constructor. restore_key refuses it."
+    }
+  ],
+  "acceptance": {
+    "kind": "command",
+    "command": "cargo test -p identikey-recovery a1_factor -- --test-threads=8"
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "crates/identikey-recovery/",
+      "openspec/changes/add-a1-account-recovery/tasks.md"
+    ],
+    "do_not": ["deploy", "push", "fold"]
+  },
+  "rigor": "change",
+  "density": "explicit",
+  "surface": "packet-only",
+  "inherited": [
+    "Do not add a mailer, an SMS carrier, or an HTTP route.",
+    "Do not edit identikey-oidc, identikey-server, or a new social-id crate.",
+    "In-memory store tests must cover two concurrent successes, concurrent wrong attempts, the fifth-failure race, store errors, rebinding after finish, and a second acceptance."
+  ]
+}

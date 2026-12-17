@@ -1,0 +1,32 @@
+{
+  "node_id": "identikey-core-zlf.4",
+  "change_id": "add-passkey-signal-api",
+  "capability": "passkeys",
+  "role": "worker",
+  "surface": "packet-only",
+  "goal": "Prior nodes closed: identikey-core-zlf.3 counter policy landed and was folded (162ef3f, 9b12c75). identikey-core-zlf.5 diagnostics landed and was folded (dff39a4, 5a2f301). Do not change the counter rule or the diagnostics copy report. Implement openspec change add-passkey-signal-api. The contract is accepted. Do not edit the proposal, the delta, or the reviews. Check the open boxes in tasks.md when the behavior exists.\n\nAfter a successful register finish, assert finish, and device assert finish, the JSON includes the WebAuthn user handle and every live passkey id for that XID. Live means kind passkey and revoked_at null. The handle is unpadded base64url of the 16 bytes of xid_user_id, the same user.id register/begin already returns. Each id is unpadded base64url of webauthn_credential_id, the same form as credential.id. Omit the signal fields when the list fails to load or is empty. The page calls signalAllAcceptedCredentials only after server accept, only when that list is present and nonempty, with the RP ID. Do not await it without a bound: a sync throw, a rejection, and a promise that never settles must still redirect, navigate, or show Approved.\n\nCall signalUnknownCredential only when no live row exists. A revoked passkey offered again is that case. Do not call it when the RP ID is localhost. A credential row for another XID is a different error from credential not found and is not signaled. Cancel and expired-ceremony failures call neither function. signalCurrentUserDetails is out. Do not signal after revoke_device. The server never treats these calls as authorization.\n\nTests compare the user handle to user.id from register/begin and each id to the posted credential.id. Cover a revoked passkey, a never-settling signalAllAcceptedCredentials that still continues, a foreign XID that does not signal, localhost unknown that does not call signalUnknownCredential, and a missing list that still succeeds.",
+  "acceptance": {
+    "command": "cargo test -p identikey-server -- signal && cd web && node --test scripts/hosted-auth.test.mjs"
+  },
+  "assignee": {
+    "id": "sol-implement",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "effort": "medium",
+    "family": "sol"
+  },
+  "constraints": {
+    "permission": "write",
+    "do_not": ["push"],
+    "paths": [
+      "crates/identikey-server/src/ceremonies.rs",
+      "crates/identikey-server/src/main.rs",
+      "crates/identikey-server/src/pages-common.js",
+      "crates/identikey-server/src/pages-login.js",
+      "crates/identikey-server/src/pages-signup.js",
+      "crates/identikey-server/src/pages-device.js",
+      "web/scripts/hosted-auth.test.mjs",
+      "openspec/changes/add-passkey-signal-api/tasks.md"
+    ]
+  }
+}

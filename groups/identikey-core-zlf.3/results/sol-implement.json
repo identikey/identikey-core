@@ -1,0 +1,28 @@
+{
+  "node": "identikey-core-zlf.3",
+  "change": "add-passkey-counter-policy",
+  "disposition": "pass",
+  "distilled": {
+    "disposition": "pass",
+    "summary": "Shared counter policy is live on hosted, managed, and encapsulation verifiers. Acceptance tests passed under conductor rerun.",
+    "verification": {
+      "command": "cargo test -p identikey-keys -- counter && cargo test -p identikey-server -- counter",
+      "passed": true,
+      "keys": "2 passed",
+      "server": "1 passed"
+    }
+  },
+  "commit": {
+    "sha": "162ef3f",
+    "paths": [
+      "crates/identikey-server/src/ceremonies.rs",
+      "crates/identikey-server/src/main.rs",
+      "crates/identikey-keys/src/encapsulation.rs",
+      "crates/identikey-keys/src/store.rs",
+      "crates/identikey-keys/src/lib.rs",
+      ".sqlx/query-ad2ec35a5ac0de53b5f63aeebccd407ade500a2a516e4aa9a967834bdd310974.json",
+      ".sqlx/query-7b91f99d2f0aaf8e0d4ef9c6f756c314b02619a0ba775baeb229aa8848126b58.json",
+      "openspec/changes/add-passkey-counter-policy/tasks.md"
+    ]
+  }
+}

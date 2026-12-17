@@ -1,0 +1,71 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-add-email-magic-link",
+  "node_id": "identikey-core-zlf.7",
+  "capability": "account-recovery",
+  "change_id": "add-email-magic-link",
+  "role": "worker",
+  "requester": {
+    "id": "agt-grok",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok",
+    "family": "grok",
+    "signing": { "mode": "stand-in", "stand_in_id": "agt-grok" }
+  },
+  "assignee": {
+    "id": "sol-implement",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "family": "sol",
+    "effort": "medium",
+    "signing": { "mode": "stand-in", "stand_in_id": "sol-implement" }
+  },
+  "goal": "Implement add-email-magic-link in /home/dorje/work/IdentiKey/identikey-core. A signed-in account holder requests a single-use link for an email address. Redeeming it once stores that address on accounts.email for that same XID. There is no mailer in this repo: the begin response returns the redeem URL to the signed-in caller. Redeem does not require the account cookie; the token is the proof. Check the open boxes in openspec/changes/add-email-magic-link/tasks.md when the behavior exists. Edit and stop.",
+  "anchors": [
+    {
+      "symbol": "openspec/changes/add-email-magic-link/specs/account-recovery/spec.md",
+      "invariant": "Single-use link, same XID, unique lower(email), no credentials row, managed_key_blob unchanged"
+    },
+    {
+      "symbol": "crates/identikey-keys/migrations/0001_initial.sql:35",
+      "invariant": "accounts.email and accounts_email_lower_unique already exist"
+    },
+    {
+      "symbol": "crates/identikey-server/src/account.rs",
+      "invariant": "identikey_account cookie is the signed-in session"
+    }
+  ],
+  "acceptance": {
+    "kind": "command",
+    "command": "cargo test -p identikey-keys -p identikey-server email_magic_link -- --test-threads=8"
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "crates/identikey-keys/src/store.rs",
+      "crates/identikey-keys/src/lib.rs",
+      "crates/identikey-keys/migrations/",
+      "crates/identikey-server/src/main.rs",
+      "crates/identikey-server/src/pages.rs",
+      "crates/identikey-server/src/email_link.rs",
+      ".sqlx/",
+      "openspec/changes/add-email-magic-link/tasks.md"
+    ],
+    "do_not": ["deploy", "push", "fold"]
+  },
+  "rigor": "change",
+  "density": "explicit",
+  "surface": "packet-only",
+  "inherited": [
+    "Store the token as SHA-256 only. Raw token appears once in the redeem URL.",
+    "Begin requires the account session. A missing session inserts nothing.",
+    "Second redeem does not change the account.",
+    "An address already stored on another account under lower(email) is refused and changes neither account.",
+    "Redeem inserts no credentials row and does not read or write managed_key_blob.",
+    "Do not add SMS. Do not enroll a passkey. Do not edit unrelated dirty files (CLAUDE.md, add-oidc-signing-rotation, groups, other change dirs).",
+    "If you add a sqlx::query! macro, regenerate .sqlx against postgres://$USER@localhost:5432/identikey-core-sqlx. Do not migrate identikey-core-test.",
+    "Tests use bun only for TypeScript. Rust tests are cargo test. sqlx::test needs DATABASE_URL with a user."
+  ]
+}

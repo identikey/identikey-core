@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-add-oidc-signing-rotation",
+  "node_id": "identikey-core-max.3",
+  "capability": "oidc-provider",
+  "change_id": "add-oidc-signing-rotation",
+  "role": "worker",
+  "requester": {
+    "id": "agt-grok",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok",
+    "family": "grok",
+    "signing": { "mode": "stand-in", "stand_in_id": "agt-grok" }
+  },
+  "assignee": {
+    "id": "sol-implement",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "family": "sol",
+    "effort": "medium",
+    "signing": { "mode": "stand-in", "stand_in_id": "sol-implement" }
+  },
+  "goal": "Implement add-oidc-signing-rotation in the identikey-oidc crate. Rotation publishes the new Ed25519 public key in JWKS before any ID token is signed with it. New ID tokens use only the new kid. The previous public key stays in JWKS until 3600 seconds after it stopped signing, including across a restart. If the retiring public key cannot be stored, the current key remains the signer. The pairwise salt bytes and pairwise.salt file are unchanged. The old private key is not required after signing has moved. Do not remove josekit. Check the open boxes in openspec/changes/add-oidc-signing-rotation/tasks.md. Edit and stop.",
+  "anchors": [
+    {
+      "symbol": "crates/identikey-oidc/src/signing.rs:16",
+      "invariant": "SigningKey holds one Ed25519 JWK today. public_jwks publishes that one key."
+    },
+    {
+      "symbol": "openspec/changes/add-oidc-signing-rotation/proposal.md",
+      "invariant": "Overlap window is ACCESS_TTL, 3600 seconds. Pairwise salt is not on this path."
+    }
+  ],
+  "acceptance": {
+    "kind": "command",
+    "command": "cargo test -p identikey-oidc signing_rotation -- --test-threads=8"
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "crates/identikey-oidc/",
+      "crates/identikey-oidc-client/",
+      "openspec/changes/add-oidc-signing-rotation/tasks.md"
+    ],
+    "do_not": ["deploy", "push", "fold"]
+  },
+  "rigor": "change",
+  "density": "explicit",
+  "surface": "packet-only",
+  "inherited": [
+    "Do not edit identikey-recovery or add a social-id crate.",
+    "Do not rotate or rewrite pairwise.salt.",
+    "Keep josekit. The removal is a different change."
+  ]
+}

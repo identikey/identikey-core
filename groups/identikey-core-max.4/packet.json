@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-add-social-id-token-verify",
+  "node_id": "identikey-core-max.4",
+  "capability": "social-id",
+  "change_id": "add-social-id-token-verify",
+  "role": "worker",
+  "requester": {
+    "id": "agt-grok",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok",
+    "family": "grok",
+    "signing": { "mode": "stand-in", "stand_in_id": "agt-grok" }
+  },
+  "assignee": {
+    "id": "sol-implement",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "family": "sol",
+    "effort": "medium",
+    "signing": { "mode": "stand-in", "stand_in_id": "sol-implement" }
+  },
+  "goal": "Implement add-social-id-token-verify as a new library crate at crates/identikey-social-id. It depends on openidconnect 4. It verifies Apple and Google identity tokens. Apple is RS256, issuer https://appleid.apple.com, audience supplied by the caller, 5 second skew, claims sub, email, email_verified, is_private_email. Google is RS256, issuers https://accounts.google.com and accounts.google.com, the same skew and audience rule, claims sub, email, email_verified, name, picture. Cache JWKS per provider. Refresh once when the kid is missing. A still-missing key fails. A cached kid does not refetch. Reject a non-RS256 token, a wrong issuer, a wrong audience, and an expired token. Tests use a pinned JWKS and no network. Do not modify identikey-oidc-client. Leave the TypeScript verifiers in place. Check the open boxes in openspec/changes/add-social-id-token-verify/tasks.md. Edit and stop.",
+  "anchors": [
+    {
+      "symbol": "openspec/changes/add-social-id-token-verify/proposal.md",
+      "invariant": "New crate. identikey-oidc-client stays EdDSA-only."
+    },
+    {
+      "symbol": "web/src/lib/auth/apple/verify.ts",
+      "invariant": "The claim set the Rust verifier must return for Apple"
+    }
+  ],
+  "acceptance": {
+    "kind": "command",
+    "command": "cargo test -p identikey-social-id -- --test-threads=8"
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "crates/identikey-social-id/",
+      "Cargo.lock",
+      "openspec/changes/add-social-id-token-verify/tasks.md"
+    ],
+    "do_not": ["deploy", "push", "fold"]
+  },
+  "rigor": "change",
+  "density": "explicit",
+  "surface": "packet-only",
+  "inherited": [
+    "Workspace members are crates/*, so a new crate there joins the workspace without editing the root members list.",
+    "Do not edit identikey-oidc, identikey-oidc-client, or identikey-recovery.",
+    "Do not add a signup route."
+  ]
+}

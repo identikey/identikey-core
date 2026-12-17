@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-add-a1-account-recovery-advise-2",
+  "node_id": "identikey-core-max.2",
+  "capability": "account-recovery",
+  "change_id": "add-a1-account-recovery",
+  "role": "reader",
+  "requester": {
+    "id": "agt-grok",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok",
+    "family": "grok",
+    "signing": { "mode": "stand-in", "stand_in_id": "agt-grok" }
+  },
+  "assignee": {
+    "id": "astra-arch-review",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6-astra",
+    "family": "astra",
+    "effort": "high",
+    "signing": { "mode": "stand-in", "stand_in_id": "astra-arch-review" }
+  },
+  "goal": "Fresh architecture review of the amended add-a1-account-recovery contract in /home/dorje/work/IdentiKey/identikey-core. You are astra-arch-review returning after reviews/2026-11-02-advise.md. Write openspec/changes/add-a1-account-recovery/reviews/2026-11-02-advise-2.md. First lines after the title MUST be > **ADVISE:** accept OR > **ADVISE:** send-back, then > **READER:** astra-arch-review, then > **SPAWN:** the parent directory of your prompt file. Verdict is accept or send-back only. Do not implement. Do not fold. Do not flip the banner. BLIND PASS first from the Why and openspec/specs/account-recovery/spec.md. Write a 10-line take. Then open the delta, design.md, tasks.md, and your previous review. Judge R1 through R4: one committed factor transition, directory binding, proof consumed at acceptance with restore_access not a bypass, and cryptographic generation. On accept, check the fresh-advise task. Send-back adds owed checkboxes on tasks.md.",
+  "acceptance": {
+    "kind": "command",
+    "command": "python3 -c \"from pathlib import Path; p=Path('openspec/changes/add-a1-account-recovery/reviews/2026-11-02-advise-2.md'); t=p.read_text(); assert '> **ADVISE:** accept' in t or '> **ADVISE:** send-back' in t; assert '> **READER:** astra-arch-review' in t; assert '> **SPAWN:**' in t; print('ok')\""
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "openspec/changes/add-a1-account-recovery/reviews/",
+      "openspec/changes/add-a1-account-recovery/tasks.md"
+    ],
+    "do_not": ["deploy", "push", "fold", "implement"]
+  },
+  "rigor": "architecture",
+  "density": "explicit",
+  "surface": "packet-only"
+}

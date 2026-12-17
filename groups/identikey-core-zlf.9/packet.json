@@ -1,0 +1,68 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-add-password-credential",
+  "node_id": "identikey-core-zlf.9",
+  "capability": "oidc-provider",
+  "change_id": "add-password-credential",
+  "role": "worker",
+  "requester": {
+    "id": "agt-grok",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok",
+    "family": "grok",
+    "signing": { "mode": "stand-in", "stand_in_id": "agt-grok" }
+  },
+  "assignee": {
+    "id": "sol-implement",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "family": "sol",
+    "effort": "medium",
+    "signing": { "mode": "stand-in", "stand_in_id": "sol-implement" }
+  },
+  "goal": "Implement add-password-credential in /home/dorje/work/IdentiKey/identikey-core. An existing account that already has a passkey can attach a password. Store only an Argon2id PHC string produced with m=19456 KiB, t=2, p=1 (argon2 0.5.3, the spike at docs/spikes/password-hasher/finding.md). The row is a credentials kind named password, listed and revoked with the other devices. Password login uses the authorization-code grant plus PKCE and resolves to the same XID as that account's passkey. There is no resource-owner password grant, no signup-by-password, and no reset. An A0 password proof does not consent to C2 signing: it must not finish /managed-challenge. Check the open boxes in openspec/changes/add-password-credential/tasks.md when the behavior exists. Edit and stop.",
+  "anchors": [
+    {
+      "symbol": "docs/spikes/password-hasher/finding.md",
+      "invariant": "Argon2id m=19456 t=2 p=1. PHC string carries the parameters. Do not raise the memory floor."
+    },
+    {
+      "symbol": "openspec/changes/add-password-credential/specs/oidc-provider/spec.md",
+      "invariant": "Same XID as the passkey. Revoke hides the row. Password does not sign a Challenge."
+    },
+    {
+      "symbol": "crates/identikey-keys/src/store.rs",
+      "invariant": "list_devices and revoke_device already exist. Add the password kind beside them. Do not make revoke_device require confirmation."
+    }
+  ],
+  "acceptance": {
+    "kind": "command",
+    "command": "cargo test -p identikey-keys -p identikey-server password_credential -- --test-threads=8"
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "crates/identikey-keys/src/store.rs",
+      "crates/identikey-keys/src/lib.rs",
+      "crates/identikey-keys/Cargo.toml",
+      "crates/identikey-server/src/main.rs",
+      "crates/identikey-server/src/pages.rs",
+      "crates/identikey-server/Cargo.toml",
+      "Cargo.lock",
+      "openspec/changes/add-password-credential/tasks.md"
+    ],
+    "do_not": ["deploy", "push", "fold"]
+  },
+  "rigor": "change",
+  "density": "explicit",
+  "surface": "packet-only",
+  "inherited": [
+    "Depend on argon2 0.5.3. Use Argon2id, m_cost 19456, t_cost 2, p_cost 1. Store the PHC string, never the password.",
+    "Attach requires the account session of an account that already exists. Do not create an account from a password.",
+    "Login is a hosted page or POST that checks the hash and then issues an authorization code for a registered client with PKCE. Copy the existing code-grant test shape.",
+    "Do not edit CLAUDE.md, add-oidc-signing-rotation, add-native-device-enrollment, or the spike crate under docs/spikes/password-hasher.",
+    "sqlx::test needs DATABASE_URL with a user. Do not migrate identikey-core-test. Avoid sqlx::query! unless you regenerate .sqlx against identikey-core-sqlx."
+  ]
+}

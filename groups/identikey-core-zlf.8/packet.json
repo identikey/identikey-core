@@ -1,0 +1,65 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-add-managed-key-visibility",
+  "node_id": "identikey-core-zlf.8",
+  "capability": "managed-custody",
+  "change_id": "add-managed-key-visibility",
+  "role": "worker",
+  "requester": {
+    "id": "agt-grok",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok",
+    "family": "grok",
+    "signing": { "mode": "stand-in", "stand_in_id": "agt-grok" }
+  },
+  "assignee": {
+    "id": "sol-implement",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "family": "sol",
+    "effort": "medium",
+    "signing": { "mode": "stand-in", "stand_in_id": "sol-implement" }
+  },
+  "goal": "Implement add-managed-key-visibility in /home/dorje/work/IdentiKey/identikey-core. Signed-in GET /account shows the Ed25519 operational public key apart from the passkey list, labeled as held by IdentiKey, with no revoke, export, or rotate control. A Schnorr operational key from before 35aee29 is labeled not usable for the responder. Never render managed_key_blob or a private seed. A signed-out request does not show the key. Check the open boxes in openspec/changes/add-managed-key-visibility/tasks.md when the behavior exists. Edit and stop.",
+  "anchors": [
+    {
+      "symbol": "openspec/changes/add-managed-key-visibility/specs/managed-custody/spec.md",
+      "invariant": "Show the public key apart from devices. No revoke control. Schnorr is labeled unusable."
+    },
+    {
+      "symbol": "crates/identikey-server/src/main.rs:618",
+      "invariant": "account_page is the signed-in GET /account handler"
+    },
+    {
+      "symbol": "crates/identikey-keys/src/lib.rs",
+      "invariant": "operational_ed25519_public reads the operational public key. Do not open the private seed on the page."
+    }
+  ],
+  "acceptance": {
+    "kind": "command",
+    "command": "cargo test -p identikey-server managed_key_visibility -- --test-threads=8"
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "crates/identikey-server/src/main.rs",
+      "crates/identikey-server/src/pages.rs",
+      "crates/identikey-keys/src/lib.rs",
+      "crates/identikey-keys/src/store.rs",
+      "openspec/changes/add-managed-key-visibility/tasks.md"
+    ],
+    "do_not": ["deploy", "push", "fold"]
+  },
+  "rigor": "change",
+  "density": "explicit",
+  "surface": "packet-only",
+  "inherited": [
+    "Do not add a revoke button for the operational key.",
+    "Do not export or rotate the key.",
+    "Do not edit the email-link flow except where account_page must keep compiling.",
+    "Leave CLAUDE.md, add-oidc-signing-rotation, add-passkey-account-management, and groups untouched.",
+    "Rust tests are cargo test. sqlx::test needs DATABASE_URL with a user. Do not migrate identikey-core-test."
+  ]
+}

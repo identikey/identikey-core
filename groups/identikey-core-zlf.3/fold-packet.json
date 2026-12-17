@@ -1,0 +1,33 @@
+{
+  "node": "identikey-core-zlf.3",
+  "change_id": "add-passkey-counter-policy",
+  "stage": "fold",
+  "assignee": {
+    "id": "opus-fold",
+    "harness": "claude",
+    "interface": "claude-opus-5-5",
+    "surface": "skill-host"
+  },
+  "permission": "write",
+  "goal": "Fold add-passkey-counter-policy into the living passkeys spec and archive the change. Do not implement. Do not commit.",
+  "constraints": {
+    "paths": [
+      "openspec/specs/passkeys/spec.md",
+      "openspec/changes/add-passkey-counter-policy",
+      "openspec/changes/archive/2026-10-31-add-passkey-counter-policy",
+      "docs/LEARNINGS.md",
+      "ARCHITECTURE.md"
+    ],
+    "do_not": ["push"]
+  },
+  "facts": [
+    "Banner is ACTIVE BUILD. tasks.md boxes are all checked. Bead identikey-core-zlf.3 is closed.",
+    "Implementation is already on HEAD as 162ef3f. Conductor verified cargo test -p identikey-keys -- counter (2 passed) and cargo test -p identikey-server -- counter (1 passed).",
+    "fold_base.py check returned stale [] and unstamped []. The delta is ADDED only: Requirement 'A synced passkey counter may drop'.",
+    "Archive date is 2026-10-31. Destination: openspec/changes/archive/2026-10-31-add-passkey-counter-policy.",
+    "proposal.md, design.md, and specs/passkeys/spec.md are modified and not yet committed. reviews/ is untracked. Those files belong in the archive move. Do not leave the change directory behind.",
+    "The worktree has unrelated dirty files (CLAUDE.md, oidc signing rotation, signal API, account key model, provider diagnostics, groups/, openspec/README.md, openspec/parked.md, .beads). Do not stage, edit, or commit them.",
+    "No architecture shape change. Do not amend ARCHITECTURE.md unless you find a real shape change. Do not append LEARNINGS.md unless you find a surprise that was not already in the accepted contract.",
+    "Branch is main with no open PR. Leave the fold uncommitted. The conductor persists."
+  ]
+}

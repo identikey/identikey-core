@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-add-native-device-enrollment-advise",
+  "node_id": "identikey-core-zlf.11",
+  "capability": "managed-custody",
+  "change_id": "add-native-device-enrollment",
+  "role": "reader",
+  "requester": {
+    "id": "agt-grok",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok",
+    "family": "grok",
+    "signing": { "mode": "stand-in", "stand_in_id": "agt-grok" }
+  },
+  "assignee": {
+    "id": "astra-arch-review",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6-astra",
+    "family": "astra",
+    "effort": "high",
+    "signing": { "mode": "stand-in", "stand_in_id": "astra-arch-review" }
+  },
+  "goal": "Architecture review of add-native-device-enrollment (identikey-core-zlf.11) in /home/dorje/work/IdentiKey/identikey-core. The human chose Papyrus. Write openspec/changes/add-native-device-enrollment/reviews/2026-10-31-advise.md. First lines after the title MUST be > **ADVISE:** accept OR > **ADVISE:** send-back, then > **READER:** astra-arch-review, then > **SPAWN:** the parent directory of your prompt file. Verdict is accept or send-back only. Do not implement. Do not fold. Do not flip the banner. BLIND PASS first: read only the Why in openspec/changes/add-native-device-enrollment/proposal.md, the living managed-custody requirements for devices and surviving access, and Papyrus src-tauri/src/commands/identity.rs device_enroll and device_signer. Papyrus is at /home/dorje/work/IdentiKey/Papyrus. Write a 10-line take. Then open the delta, design.md, and tasks.md and compare. Send-back adds owed checkboxes on tasks.md.",
+  "anchors": [
+    {
+      "symbol": "/home/dorje/work/IdentiKey/Papyrus/src-tauri/src/commands/identity.rs:139",
+      "invariant": "device_enroll returns the local device identity and does not call the OP"
+    },
+    {
+      "symbol": "/home/dorje/work/IdentiKey/Papyrus/src-tauri/src/commands/identity.rs:73",
+      "invariant": "Backend is Secure Enclave, TPM, or software. The enclave feature is not proof of hardware."
+    }
+  ],
+  "acceptance": {
+    "kind": "command",
+    "command": "python3 -c \"from pathlib import Path; p=Path('openspec/changes/add-native-device-enrollment/reviews/2026-10-31-advise.md'); t=p.read_text(); assert '> **ADVISE:** accept' in t or '> **ADVISE:** send-back' in t; assert '> **READER:** astra-arch-review' in t; assert '> **SPAWN:**' in t; print('ok')\""
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "openspec/changes/add-native-device-enrollment/reviews/",
+      "openspec/changes/add-native-device-enrollment/tasks.md"
+    ],
+    "do_not": ["deploy", "push", "fold", "implement"]
+  },
+  "rigor": "architecture",
+  "density": "explicit",
+  "surface": "packet-only"
+}

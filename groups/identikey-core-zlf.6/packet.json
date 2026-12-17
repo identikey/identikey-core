@@ -1,0 +1,67 @@
+{
+  "schema_version": "1.0",
+  "id": "pkt-add-passkey-account-management",
+  "node_id": "identikey-core-zlf.6",
+  "capability": "passkeys",
+  "change_id": "add-passkey-account-management",
+  "role": "worker",
+  "requester": {
+    "id": "agt-grok",
+    "kind": "model",
+    "harness": "grok",
+    "interface": "grok",
+    "family": "grok",
+    "signing": { "mode": "stand-in", "stand_in_id": "agt-grok" }
+  },
+  "assignee": {
+    "id": "sol-implement",
+    "kind": "model",
+    "harness": "codex",
+    "interface": "gpt-6.1-sol",
+    "family": "sol",
+    "effort": "medium",
+    "signing": { "mode": "stand-in", "stand_in_id": "sol-implement" }
+  },
+  "goal": "Implement add-passkey-account-management in /home/dorje/work/IdentiKey/identikey-core. A signed-in GET /account can add a passkey on that XID, set or change its nickname, and revoke a passkey. Revoke of a counted credential uses a new account-access revocation operation, not a direct revoke_device from the page. revoke_device stays an unconditional soft-revoke. While another counted credential remains, revoke completes and the remaining passkey can still sign in. The last counted credential stays until an explicit last-access confirmation, and that confirmation does not start recovery. The decision and the revoke are one account-scoped transaction, custody row locked before the credential row. Two concurrent unconfirmed revokes of the last two counted credentials leave one listed. Check the open boxes in openspec/changes/add-passkey-account-management/tasks.md when the behavior exists. Edit and stop.",
+  "anchors": [
+    {
+      "symbol": "openspec/changes/add-passkey-account-management/specs/passkeys/spec.md",
+      "invariant": "Add, rename, ordinary revoke, last-access confirmation, concurrent last-two revokes leave one"
+    },
+    {
+      "symbol": "openspec/specs/managed-custody/spec.md",
+      "invariant": "Requirement Surviving access is an account login. Count passkey, oidc_apple, oidc_google, identikey_auth, and a password row when that kind exists. ssh_git does not count. revoke_device stays unconditional."
+    },
+    {
+      "symbol": "crates/identikey-keys/src/store.rs",
+      "invariant": "list_devices and revoke_device already exist. Do not make revoke_device itself require confirmation."
+    }
+  ],
+  "acceptance": {
+    "kind": "command",
+    "command": "cargo test -p identikey-keys -p identikey-server passkey_account_mgmt -- --test-threads=8"
+  },
+  "constraints": {
+    "permission": "write",
+    "paths": [
+      "crates/identikey-keys/src/store.rs",
+      "crates/identikey-keys/src/lib.rs",
+      "crates/identikey-server/src/main.rs",
+      "crates/identikey-server/src/pages.rs",
+      "crates/identikey-server/src/pages-account.js",
+      "openspec/changes/add-passkey-account-management/tasks.md"
+    ],
+    "do_not": ["deploy", "push", "fold"]
+  },
+  "rigor": "change",
+  "density": "explicit",
+  "surface": "packet-only",
+  "inherited": [
+    "Adding a passkey uses the existing register ceremony and requires the account session.",
+    "Nickname update only changes the nickname of a passkey on that XID.",
+    "The account page must keep the server-held Sign key display from add-managed-key-visibility, with no revoke control on that key.",
+    "Do not start email recovery from the last-access confirmation.",
+    "Leave CLAUDE.md, add-oidc-signing-rotation, add-native-device-enrollment, and groups untouched.",
+    "Rust tests are cargo test. sqlx::test needs DATABASE_URL with a user. Do not migrate identikey-core-test. Do not add a sqlx::query! macro unless you regenerate .sqlx against identikey-core-sqlx."
+  ]
+}
